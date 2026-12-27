@@ -1,0 +1,971 @@
+/* Roam native Coding phone view: light gray top bar with circular real controls, a rounded white panel with faint
+ * snow dots, centered Roam mark + natural greeting, real model capsule, floating rounded composer and real bottom
+ * navigation. Scoped to html[data-roam-coding-phone] so desktop Coding stays Pi's own. */
+
+html[data-roam-coding-phone] {
+	--roam-phone-bg: var(--roam-wall-bg, #f2f3f5);
+	--roam-phone-panel: #ffffff;
+	--roam-phone-card: #ffffff;
+	--roam-phone-ink: #17181b;
+	--roam-phone-muted: #6d717c;
+	--roam-phone-subtle: #9aa0ab;
+	--roam-phone-chip: #f4f5f7;
+	--roam-phone-surface: #f2f3f5;
+	--roam-phone-line: rgba(20, 24, 32, 0.08);
+	--roam-pull-back: #e8ebef;
+}
+
+html[data-roam-coding-phone][data-color-scheme="dark"] {
+	--roam-phone-bg: #0e1013;
+	--roam-phone-panel: #15181c;
+	--roam-phone-card: #1d2126;
+	--roam-phone-ink: #f2f4f6;
+	--roam-phone-muted: #9aa1ad;
+	--roam-phone-subtle: #717986;
+	--roam-phone-chip: #22272e;
+	--roam-phone-surface: #232830;
+	--roam-phone-line: rgba(255, 255, 255, 0.1);
+	--roam-pull-back: #07090b;
+}
+
+@media (prefers-color-scheme: dark) {
+	html[data-roam-coding-phone]:not([data-color-scheme="light"]) {
+		--roam-phone-bg: #0e1013;
+		--roam-phone-panel: #15181c;
+		--roam-phone-card: #1d2126;
+		--roam-phone-ink: #f2f4f6;
+		--roam-phone-muted: #9aa1ad;
+		--roam-phone-subtle: #717986;
+		--roam-phone-chip: #22272e;
+		--roam-phone-surface: #232830;
+		--roam-phone-line: rgba(255, 255, 255, 0.1);
+		--roam-pull-back: #07090b;
+	}
+}
+
+html[data-roam-coding-phone] body {
+	background: var(--roam-phone-bg);
+	overscroll-behavior: none;
+}
+
+/* The whole page frame follows the finger while pulling down (revealing the neutral backdrop behind). */
+html[data-roam-coding-phone] [data-frame="app"] {
+	transform: translate3d(0, var(--roam-pull-y, 0px), 0);
+}
+
+html[data-roam-coding-phone][data-roam-pull] [data-frame="app"] {
+	will-change: transform;
+}
+
+html[data-roam-coding-phone][data-roam-pull-settle="on"] [data-frame="app"] {
+	transition: transform 200ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+html[data-roam-coding-phone][data-roam-pull] {
+	user-select: none;
+}
+
+/* ---------- Top bar ---------- */
+
+html[data-roam-coding-phone] [data-title-bar][data-standalone-phone-bar] {
+	position: relative;
+	z-index: 6;
+	box-sizing: border-box;
+	block-size: calc(64px + var(--roam-safe-top-used, var(--roam-safe-top, env(safe-area-inset-top, 0px))));
+	min-block-size: calc(64px + var(--roam-safe-top-used, var(--roam-safe-top, env(safe-area-inset-top, 0px))));
+	padding: calc(10px + var(--roam-safe-top-used, var(--roam-safe-top, env(safe-area-inset-top, 0px)))) 16px 10px;
+	background: var(--roam-phone-bg);
+	border-block-end: 0;
+	gap: 2px;
+	align-items: center;
+	overflow: visible;
+	touch-action: none;
+}
+
+/* The native session/focus title stays live (name, status mark, updates) and sits over the panel's top strip,
+ * inside the title bar's DOM, so its logic is Pi's own; empty titles (start screen) take no room. */
+html[data-roam-coding-phone] [data-title-bar] [data-title-bar-slot="title"]:not(:has(> *)) {
+	display: none !important;
+}
+
+html[data-roam-coding-phone] [data-title-bar] [data-title-bar-slot="title"] {
+	position: absolute;
+	top: 100%;
+	left: 0;
+	right: 0;
+	box-sizing: border-box;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	block-size: 46px;
+	margin: 0;
+	padding: 12px 64px 4px;
+	overflow: hidden;
+	color: var(--roam-phone-ink);
+	pointer-events: auto;
+	user-select: none;
+	-webkit-user-select: none;
+	z-index: 6;
+}
+
+html[data-roam-coding-phone] [data-title-bar] [data-title-bar-slot="title"]::before {
+	content: "";
+	position: absolute;
+	top: 6px;
+	left: 50%;
+	inline-size: 34px;
+	block-size: 4px;
+	border-radius: 999px;
+	background: color-mix(in srgb, var(--roam-phone-ink) 14%, transparent);
+	transform: translateX(-50%);
+}
+
+html[data-roam-coding-phone] [data-title-bar-slot="title"] [data-title-bar-title] {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	gap: 6px;
+	min-inline-size: 0;
+	max-inline-size: 100%;
+	color: var(--roam-phone-ink);
+	font-size: 15px;
+	line-height: 20px;
+	font-weight: 650;
+	letter-spacing: -0.005em;
+}
+
+html[data-roam-coding-phone] [data-title-bar-slot="title"] [data-title-bar-title] > span:first-child {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	flex: none;
+	inline-size: 18px;
+	block-size: 18px;
+}
+
+html[data-roam-coding-phone] [data-title-bar-slot="title"] [data-title-bar-title] > span:first-child svg {
+	inline-size: 18px;
+	block-size: 18px;
+}
+
+html[data-roam-coding-phone] [data-title-bar-slot="title"] [data-title-bar-title] h1 {
+	margin: 0;
+	padding: 0;
+	min-inline-size: 0;
+	max-inline-size: 100%;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	color: inherit;
+	font: inherit;
+	line-height: 20px;
+}
+
+html[data-roam-coding-phone] [data-title-bar-slot="title"] [data-title-bar-subtitle] {
+	display: none;
+}
+
+html[data-roam-coding-phone] [data-title-bar] [data-title-bar-slot="items"] {
+	flex: 1 1 auto;
+	min-inline-size: 0;
+	display: flex;
+	align-items: center;
+	gap: 2px;
+}
+
+html[data-roam-coding-phone] [data-title-bar] [data-title-bar-slot="items"] > [data-title-bar-item] {
+	display: flex;
+	align-items: center;
+	flex: none;
+}
+
+html[data-roam-coding-phone] [data-title-bar] [data-title-bar-item]:has([data-command-menu-button]) {
+	margin-inline-start: auto;
+}
+
+html[data-roam-coding-phone] [data-title-bar] [data-title-bar-slot="end"] {
+	flex: none;
+	margin-inline-start: 0;
+	display: flex;
+	align-items: center;
+	gap: 2px;
+}
+
+html[data-roam-coding-phone] [data-title-bar] [data-title-bar-slot="end"] .statuses {
+	gap: 6px;
+}
+
+/* Round white controls: menu, search, appearance, account. */
+html[data-roam-coding-phone] [data-title-bar] [data-coding-rail-open],
+html[data-roam-coding-phone] [data-title-bar] [data-command-menu-button],
+html[data-roam-coding-phone] [data-title-bar] [data-roam-phone-theme],
+html[data-roam-coding-phone] [data-title-bar] [data-account] {
+	inline-size: 44px;
+	block-size: 44px;
+	min-inline-size: 44px;
+	min-block-size: 44px;
+	padding: 0;
+	border: 0;
+	border-radius: 50%;
+	background: var(--roam-phone-card);
+	color: var(--roam-phone-ink);
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	flex: none;
+	-webkit-tap-highlight-color: transparent;
+	touch-action: manipulation;
+}
+
+/* Right group: three joined rounded blocks (outer ends round, inner corners small) like the reference. */
+html[data-roam-coding-phone] [data-title-bar] [data-command-menu-button] {
+	border-radius: 22px 8px 8px 22px;
+}
+
+html[data-roam-coding-phone] [data-title-bar] [data-roam-phone-theme] {
+	border-radius: 8px;
+}
+
+html[data-roam-coding-phone] [data-title-bar] [data-account] {
+	border-radius: 8px 22px 22px 8px;
+}
+
+html[data-roam-coding-phone] [data-title-bar] [data-coding-rail-open] svg,
+html[data-roam-coding-phone] [data-title-bar] [data-command-menu-button] svg,
+html[data-roam-coding-phone] [data-title-bar] [data-roam-phone-theme] svg,
+html[data-roam-coding-phone] [data-title-bar] [data-account] svg {
+	inline-size: 21px;
+	block-size: 21px;
+}
+
+html[data-roam-coding-phone] [data-title-bar] [data-account] [data-person-initial] {
+	inline-size: 28px;
+	block-size: 28px;
+	min-inline-size: 28px;
+	min-block-size: 28px;
+	font-size: 12.5px;
+	font-weight: 650;
+	background: var(--roam-phone-surface);
+	color: var(--roam-phone-ink);
+	margin: 0;
+}
+
+/* Native hover fills stay inside the circle rather than drawing a square halo. */
+html[data-roam-coding-phone] [data-title-bar] [data-coding-rail-open]:hover,
+html[data-roam-coding-phone] [data-title-bar] [data-command-menu-button]:hover,
+html[data-roam-coding-phone] [data-title-bar] [data-roam-phone-theme]:hover,
+html[data-roam-coding-phone] [data-title-bar] [data-account]:hover {
+	background: var(--roam-phone-card);
+	filter: brightness(0.985);
+}
+
+/* ---------- Stage + white panel ---------- */
+
+.phoneStage {
+	flex: 1;
+	display: flex;
+	flex-direction: column;
+	min-block-size: 0;
+	min-inline-size: 0;
+	background: var(--roam-phone-bg);
+	padding: 0;
+}
+
+.phonePanel {
+	position: relative;
+	flex: 1;
+	display: flex;
+	flex-direction: column;
+	min-block-size: 0;
+	min-inline-size: 0;
+	background: var(--roam-phone-panel);
+	border-radius: 28px 28px 0 0;
+	overflow: hidden;
+	/* Native canvas surfaces inside the phone panel follow the panel (fades, strip, dock masks). */
+	--semantic-color-background-canvas: var(--roam-phone-panel);
+	--semantic-color-background-surface: var(--roam-phone-panel);
+	--semantic-color-text-primary: var(--roam-phone-ink);
+}
+
+.phoneContent {
+	position: relative;
+	flex: 1;
+	display: flex;
+	flex-direction: column;
+	min-block-size: 0;
+	min-inline-size: 0;
+}
+
+.phoneContent > * {
+	flex: 1;
+	min-block-size: 0;
+	min-inline-size: 0;
+}
+
+/* ---------- Bottom navigation ---------- */
+
+.nav {
+	position: relative;
+	z-index: 2;
+	flex: none;
+	display: flex;
+	align-items: center;
+	justify-content: space-around;
+	gap: 2px;
+	padding: 6px 26px calc(10px + var(--roam-safe-bottom-used, var(--roam-safe-bottom, env(safe-area-inset-bottom, 0px))));
+	background: var(--roam-phone-panel);
+}
+
+.navItem {
+	appearance: none;
+	border: 0;
+	background: transparent;
+	color: var(--roam-phone-muted);
+	text-decoration: none;
+	display: inline-flex;
+	flex-direction: row;
+	align-items: center;
+	justify-content: center;
+	gap: 0;
+	flex: 1 1 0;
+	max-inline-size: 86px;
+	block-size: 42px;
+	min-block-size: 42px;
+	padding: 0;
+	border-radius: 999px;
+	font: inherit;
+	cursor: pointer;
+	-webkit-tap-highlight-color: transparent;
+	touch-action: manipulation;
+}
+
+.navItem[data-active] {
+	color: var(--roam-phone-ink);
+	background: var(--roam-phone-surface);
+}
+
+.navItem:active {
+	transform: scale(0.96);
+}
+
+.navIcon {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	inline-size: 22px;
+	block-size: 22px;
+}
+
+.navIcon svg {
+	inline-size: 22px;
+	block-size: 22px;
+}
+
+/* ---------- Start hero + start screen ---------- */
+
+.hero {
+	display: none;
+}
+
+html[data-roam-coding-phone] .hero {
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	justify-content: center;
+	gap: 8px;
+	padding: 8px 16px 2px;
+	text-align: center;
+	touch-action: none;
+	user-select: none;
+	-webkit-user-select: none;
+}
+
+.heroMark {
+	display: block;
+	inline-size: 76px;
+	block-size: 76px;
+	object-fit: contain;
+	user-select: none;
+	-webkit-user-drag: none;
+	pointer-events: none;
+}
+
+.heroGreeting {
+	margin: 0;
+	color: var(--roam-phone-ink);
+	font-size: 20px;
+	line-height: 28px;
+	font-weight: 560;
+	letter-spacing: -0.01em;
+}
+
+html[data-roam-coding-phone] [data-coding-start] {
+	flex: 1;
+	display: flex;
+	flex-direction: column;
+	min-block-size: 0;
+	overflow-y: auto;
+	overscroll-behavior: contain;
+	padding: 0;
+	scrollbar-width: none;
+}
+
+html[data-roam-coding-phone] [data-coding-start]::-webkit-scrollbar {
+	display: none;
+}
+
+html[data-roam-coding-phone] [data-coding-start] > * {
+	flex: 1;
+	display: flex;
+	flex-direction: column;
+	min-block-size: 0;
+	padding: 0 !important;
+}
+
+html[data-roam-coding-phone] [data-coding-start] [data-attach-drop] {
+	flex: 1;
+	display: flex;
+	flex-direction: column;
+	min-block-size: 0;
+}
+
+html[data-roam-coding-phone] [data-coding-start] [data-attach-drop] > * {
+	flex: 1;
+	display: flex;
+	flex-direction: column;
+	min-block-size: 0;
+	max-inline-size: none;
+	inline-size: 100%;
+}
+
+html[data-roam-coding-phone] [data-coding-start] [data-attach-drop] > * > * {
+	flex: 1;
+	display: flex;
+	flex-direction: column;
+	min-block-size: 0;
+	inline-size: 100%;
+	max-inline-size: none;
+	padding: 0 15px;
+}
+
+html[data-roam-coding-phone] [data-coding-start-composer] {
+	flex: 1;
+	display: flex;
+	flex-direction: column;
+	min-block-size: 0;
+	gap: 0;
+	padding: 0 !important;
+}
+
+/* Hide Pi's default start mark/question on phones: the phone hero carries Roam's mark and natural greeting. */
+html[data-roam-coding-phone] [data-coding-start-composer] h2:not([data-roam-greeting]),
+html[data-roam-coding-phone] [data-coding-start-composer] svg[width="52"] {
+	display: none !important;
+}
+
+/* The real Where (project/folder) sentence sits right below the greeting. */
+html[data-roam-coding-phone] [data-coding-start] [data-coding-start-places] {
+	margin-block-start: 4px;
+	margin-block-end: 0;
+	justify-content: center;
+	gap: 2px 4px;
+	color: var(--roam-phone-muted);
+	font-size: 12.5px;
+	line-height: 22px;
+	min-block-size: 26px;
+}
+
+html[data-roam-coding-phone] [data-coding-start] [data-coding-start-places] .startPart {
+	margin: 0;
+}
+
+html[data-roam-coding-phone] [data-coding-start] [data-coding-where] {
+	min-block-size: 26px;
+	height: 26px;
+	padding-block: 0;
+	padding-inline: 6px;
+	font-size: 12.5px;
+	border-radius: 999px;
+	color: var(--roam-phone-ink);
+}
+
+html[data-roam-coding-phone] [data-coding-start] [data-coding-start-composer] > div > div:has([data-coding-start-places]) {
+	margin: 0;
+	gap: 0;
+}
+
+html[data-roam-coding-phone] [data-coding-start] [data-coding-start-composer] [data-roam-hero] {
+	margin-block-start: clamp(40px, 31vh, 260px);
+	flex: none;
+}
+
+html[data-roam-coding-phone] [data-coding-start] [data-coding-start-composer] [data-coding-start] {
+	overflow: visible;
+}
+
+/* The start composer block fills the panel like a phone chat screen. */
+html[data-roam-coding-phone] [data-coding-start] [data-coding-start-composer] > div:not([data-roam-hero]):not([data-composer]) {
+	flex: none;
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	gap: 0;
+}
+
+/* Push the real composer group (model capsule + floating field + onboarding link) to the panel's foot. */
+html[data-roam-coding-phone] [data-coding-start] [data-coding-start-composer] > [data-composer] {
+	margin-block-start: auto;
+	flex: none;
+	margin-block-end: 14px;
+}
+
+/* ---------- Real model capsule + floating composer ---------- */
+
+.phonePanel [data-composer] {
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+	background: transparent;
+	border: 0;
+	box-shadow: none;
+	border-radius: 0;
+	padding: 0;
+	margin-inline: 0;
+	min-inline-size: 0;
+	order: initial;
+}
+
+html[data-roam-coding-phone] [data-coding-session] [data-composer] {
+	margin-inline: 3px;
+}
+
+.phonePanel [data-composer] > [data-composer-field] {
+	order: 2;
+	display: flex;
+	flex-direction: row;
+	align-items: center;
+	gap: 4px;
+	min-block-size: 54px;
+	padding: 5px 6px;
+	background: var(--roam-phone-card);
+	border: 1px solid var(--roam-phone-line);
+	border-radius: 28px;
+	color: var(--roam-phone-ink);
+	scale: none;
+	transition: border-color 140ms ease;
+}
+
+.phonePanel [data-composer] > [data-composer-field]:focus-within {
+	border-color: color-mix(in srgb, var(--roam-phone-ink) 22%, transparent);
+}
+
+.phonePanel [data-composer] > [data-composer-field]:hover:not([data-disabled]) {
+	background: var(--roam-phone-card);
+}
+
+/* Put the model capsule (and native figures) above the floating field. */
+.phonePanel [data-composer] > [data-composer-footer] {
+	order: 1;
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 8px;
+	margin: 0;
+	padding: 0 6px;
+	min-inline-size: 0;
+	flex-wrap: nowrap;
+}
+
+.phonePanel [data-composer] > [data-composer-footer] {
+	justify-content: center;
+}
+
+html[data-roam-coding-phone] [data-coding-session] [data-composer] > [data-composer-footer] {
+	justify-content: space-between;
+}
+
+.phonePanel [data-composer] > [data-composer-footer] > input,
+.phonePanel [data-composer] > [data-composer-footer] > [hidden] {
+	display: none !important;
+}
+
+.phonePanel [data-composer] > [data-composer-footer] > :first-child {
+	flex: 0 1 auto;
+	min-inline-size: 0;
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	overflow: visible;
+}
+
+.phonePanel [data-composer] > [data-composer-footer] > :last-child:not(:first-child) {
+	flex: 0 1 auto;
+	min-inline-size: 0;
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	color: var(--roam-phone-muted);
+	font-size: 11px;
+	line-height: 16px;
+}
+
+/* Real model picker as a small capsule. */
+.phonePanel [data-composer] [data-providers-model-trigger] {
+	display: inline-flex;
+	align-items: center;
+	gap: 2px;
+	block-size: 30px;
+	min-block-size: 30px;
+	padding-block: 0;
+	padding-inline: 12px;
+	border-radius: 999px;
+	border: 1px solid var(--roam-phone-line);
+	background: var(--roam-phone-chip);
+	color: var(--roam-phone-ink);
+	box-shadow: none;
+	font-size: 12.5px;
+	font-weight: 550;
+	line-height: 16px;
+	white-space: nowrap;
+}
+
+.phonePanel [data-composer] [data-providers-model-trigger] [data-providers-name] {
+	max-inline-size: 140px;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+/* Hide only the provider suffix inside the capsule; the real name stays. */
+.phonePanel [data-composer] [data-providers-model-trigger] span:has(> [data-providers-name]) > span:not([data-providers-name]) {
+	display: none;
+}
+
+/* Native composer controls flattened into the single rounded row. */
+.phonePanel [data-composer] [data-composer-field] > div:not(:first-child) {
+	display: contents;
+}
+
+.phonePanel [data-composer] [data-composer-field] > input[type="file"] {
+	display: none;
+}
+
+.phonePanel [data-composer] [data-composer-field] > :first-child {
+	order: 1;
+	flex: 1 1 auto;
+	min-inline-size: 0;
+	margin-inline: 0 !important;
+	max-block-size: 132px;
+}
+
+.phonePanel [data-composer] [data-composer-attach] {
+	order: 0;
+	inline-size: 42px;
+	block-size: 42px;
+	min-inline-size: 42px;
+	min-block-size: 42px;
+	padding: 0;
+	border: 0;
+	border-radius: 50%;
+	background: var(--roam-phone-surface);
+	color: var(--roam-phone-ink);
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	flex: none;
+	box-shadow: none;
+	-webkit-tap-highlight-color: transparent;
+	touch-action: manipulation;
+}
+
+.phonePanel [data-composer] [data-composer-send] {
+	order: 3;
+	inline-size: 42px;
+	block-size: 42px;
+	min-inline-size: 42px;
+	min-block-size: 42px;
+	padding: 0;
+	border: 0;
+	border-radius: 50%;
+	background: #17191d;
+	color: #ffffff;
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	flex: none;
+	-webkit-tap-highlight-color: transparent;
+	touch-action: manipulation;
+}
+
+html[data-roam-coding-phone][data-color-scheme="dark"] .phonePanel [data-composer] [data-composer-send] {
+	background: #f1f3f5;
+	color: #15171a;
+}
+
+@media (prefers-color-scheme: dark) {
+	html[data-roam-coding-phone]:not([data-color-scheme="light"]) .phonePanel [data-composer] [data-composer-send] {
+		background: #f1f3f5;
+		color: #15171a;
+	}
+}
+
+.phonePanel [data-composer] [data-composer-send][data-disabled],
+.phonePanel [data-composer] [data-composer-send]:disabled {
+	background: var(--roam-phone-surface);
+	color: var(--roam-phone-subtle);
+	box-shadow: none;
+}
+
+.phonePanel [data-composer] [data-composer-attach] svg,
+.phonePanel [data-composer] [data-composer-send] svg {
+	inline-size: 20px;
+	block-size: 20px;
+}
+
+/* Prompt inside the flattened field. */
+.phonePanel [data-composer] [data-composer-field] [role="textbox"] {
+	color: var(--roam-phone-ink);
+	font-size: 16px;
+	line-height: 22px;
+	min-block-size: 40px;
+	padding-block: 9px;
+	padding-inline: 4px 6px;
+	caret-color: var(--roam-phone-ink);
+}
+
+.phonePanel [data-composer] [data-composer-field] [role="textbox"]::before {
+	inset-inline: 4px 6px;
+	color: var(--roam-phone-subtle);
+	font-size: 15.5px;
+}
+
+.phonePanel [data-composer] [data-composer-scroll] {
+	margin-inline: 0;
+}
+
+/* Notices above the composer keep native functionality but sit quietly. */
+.phonePanel [data-composer] > :first-child:not([data-composer-field]):not([data-composer-footer]):not([data-composer-below]) {
+	order: 0;
+	margin: 0;
+}
+
+/* The onboarding tour entry lives in the phone menu (drawer help), never between composer and bottom nav. */
+.phonePanel [data-composer-below] {
+	display: none !important;
+}
+
+/* ---------- Session screen ---------- */
+
+html[data-roam-coding-phone] [data-coding-session] {
+	box-sizing: border-box;
+	padding: 0;
+	padding-block-start: 46px !important;
+	gap: 0;
+	min-block-size: 0;
+}
+
+/* Native session tab strip: quiet chips, no hard band. */
+html[data-roam-coding-phone] [data-coding-strip] {
+	background: transparent;
+	padding: 2px 14px 4px;
+	min-block-size: 38px;
+	block-size: 38px;
+}
+
+html[data-roam-coding-phone] [data-coding-strip]::after {
+	display: none;
+}
+
+html[data-roam-coding-phone] [data-coding-strip] [data-coding-chip] {
+	block-size: 30px;
+	border-radius: 999px;
+	color: var(--roam-phone-muted);
+	font-size: 12.5px;
+}
+
+html[data-roam-coding-phone] [data-coding-strip] [data-coding-chip]::before {
+	display: none !important;
+}
+
+html[data-roam-coding-phone] [data-coding-strip] [data-coding-chip][data-active] {
+	background: var(--roam-phone-surface);
+	color: var(--roam-phone-ink);
+}
+
+html[data-roam-coding-phone] [data-coding-strip] [role="tab"] {
+	padding-inline: 12px;
+	font: inherit;
+	font-size: 12.5px;
+	font-weight: 550;
+	color: inherit !important;
+}
+
+html[data-roam-coding-phone] [data-coding-strip] [data-coding-chip-close] {
+	inline-size: 26px;
+	block-size: 26px;
+	margin-inline-end: 2px;
+}
+
+html[data-roam-coding-phone] [data-coding-strip] [data-coding-strip-views] {
+	margin-inline-start: 4px;
+}
+
+/* Conversation fills the rest; transcript scrolls; composer floats above the bottom nav. */
+html[data-roam-coding-phone] [data-coding-session] [data-coding-area] {
+	flex: 1;
+	min-block-size: 0;
+}
+
+html[data-roam-coding-phone] [data-coding-session] [data-main-foot] {
+	padding-block-end: 12px;
+}
+
+html[data-roam-coding-phone] [data-coding-session] [data-transcript-scroller] {
+	scrollbar-width: none;
+}
+
+html[data-roam-coding-phone] [data-coding-session] [data-transcript-scroller]::-webkit-scrollbar {
+	display: none;
+}
+
+html[data-roam-coding-phone] [data-coding-session] .dockLine::before {
+	background-color: var(--roam-phone-panel);
+}
+
+/* Existing session rows keep Pi's transcript, with rounder user bubbles on the phone surface. */
+html[data-roam-coding-phone] [data-coding-session] [data-transcript-user] [class*="bubble"] {
+	border-radius: 18px !important;
+}
+
+/* ---------- Pull-down hint ---------- */
+
+.pullHint {
+	position: fixed;
+	top: calc(12px + var(--roam-safe-top-used, var(--roam-safe-top, env(safe-area-inset-top, 0px))));
+	left: 50%;
+	z-index: 10000;
+	display: inline-flex;
+	align-items: center;
+	gap: 6px;
+	padding: 8px 14px;
+	border-radius: 999px;
+	background: #181a1e;
+	color: #ffffff;
+	font-size: 12.5px;
+	line-height: 16px;
+	font-weight: 550;
+	letter-spacing: 0.01em;
+	pointer-events: none;
+	transform: translate(-50%, -6px);
+	animation: roamPullHintIn 160ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.pullHintArrow {
+	display: inline-block;
+	font-size: 14px;
+	line-height: 1;
+	animation: roamPullArrow 900ms ease-in-out infinite;
+}
+
+@keyframes roamPullHintIn {
+	to {
+		opacity: 1;
+		transform: translate(-50%, 0);
+	}
+}
+
+@keyframes roamPullArrow {
+	50% {
+		transform: translateY(2px);
+	}
+}
+
+@media (prefers-reduced-motion: reduce) {
+	html[data-roam-coding-phone][data-roam-pull-settle="on"] [data-frame="app"] {
+		transition: none;
+	}
+
+	.pullHintArrow {
+		animation: none;
+	}
+}
+
+/* ---------- Short screens / narrow phones ---------- */
+
+@media (max-height: 640px) {
+	html[data-roam-coding-phone] [data-coding-start] [data-coding-start-composer] [data-roam-hero] {
+		margin-block-start: 18px;
+	}
+
+	.heroMark {
+		inline-size: 64px;
+		block-size: 64px;
+	}
+
+	.heroGreeting {
+		font-size: 18px;
+		line-height: 25px;
+	}
+}
+
+@media (max-width: 340px) {
+	html[data-roam-coding-phone] [data-title-bar][data-standalone-phone-bar] {
+		padding-inline: 10px;
+	}
+
+	html[data-roam-coding-phone] [data-title-bar] [data-coding-rail-open],
+	html[data-roam-coding-phone] [data-title-bar] [data-command-menu-button],
+	html[data-roam-coding-phone] [data-title-bar] [data-roam-phone-theme],
+	html[data-roam-coding-phone] [data-title-bar] [data-account] {
+		inline-size: 42px;
+		block-size: 42px;
+		min-inline-size: 42px;
+		min-block-size: 42px;
+	}
+
+	html[data-roam-coding-phone] [data-coding-start] [data-coding-start-composer] [data-roam-hero] {
+		margin-block-start: clamp(24px, 15vh, 90px);
+	}
+
+	.heroMark {
+		inline-size: 66px;
+		block-size: 66px;
+	}
+
+	.heroGreeting {
+		font-size: 18px;
+		line-height: 25px;
+	}
+
+	.nav {
+		padding-inline: 6px;
+	}
+
+	.navItem {
+		font-size: 10px;
+	}
+}
+
+
+/* Help / onboarding entry moved into the phone menu drawer (same real onboarding link). */
+.drawerHelp {
+	flex: none;
+	display: flex;
+	align-items: center;
+	padding: 10px 16px 2px;
+}
+
+html[data-roam-coding-phone] .drawerHelp a {
+	min-block-size: 32px;
+	height: 32px;
+	padding: 0 12px;
+	border-radius: 999px;
+	font-size: 12.5px;
+	gap: 6px;
+	box-shadow: none;
+}
+
+html[data-roam-coding-phone] .drawerHelp a svg {
+	inline-size: 14px;
+	block-size: 14px;
+}

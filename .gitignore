@@ -1,0 +1,28 @@
+# Build outputs and caches
+.cache/
+android/.cache/
+android/.signing/
+android/dist/
+native-home/.cache/
+native-home/.verify/
+native-home/runtime/
+native-home/dist/
+web-app-plugin/dist/
+launcher-ui/test/dist/
+node_modules/
+**/node_modules/
+__pycache__/
+*.pyc
+*.idsig
+*.log
+*.tgz
+*.apk
+
+# Local test evidence / reports
+evidence/
+evidence-*/
+.verify/
+
+# Editor / OS noise
+.DS_Store
+*.swp

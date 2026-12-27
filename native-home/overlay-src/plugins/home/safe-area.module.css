@@ -1,0 +1,110 @@
+/* Roam shell edge-to-edge contract:
+ *   --roam-safe-top / --roam-safe-bottom (and optional left/right) are the system insets the Android shell sets.
+ * Backgrounds extend edge to edge; controls avoid the insets. When the shell supplies no --roam-safe-* they fall
+ * back to Pi host-bridge --safe-area-inset-* and env(safe-area-inset-*).
+ * Also holds the Dock <-> Coding view-transition keyframes (loaded with the always-on home plugin). */
+
+:global(html) {
+	--roam-safe-top-used: var(--roam-safe-top, var(--safe-area-inset-top, env(safe-area-inset-top, 0px)));
+	--roam-safe-right-used: var(--roam-safe-right, var(--safe-area-inset-right, env(safe-area-inset-right, 0px)));
+	--roam-safe-bottom-used: var(--roam-safe-bottom, var(--safe-area-inset-bottom, env(safe-area-inset-bottom, 0px)));
+	--roam-safe-left-used: var(--roam-safe-left, var(--safe-area-inset-left, env(safe-area-inset-left, 0px)));
+	/* Give Pi's generic views and overlays the shell's safe areas when the native host bridge is not present. */
+	--safe-area-inset-top: var(--roam-safe-top, env(safe-area-inset-top, 0px));
+	--safe-area-inset-right: var(--roam-safe-right, env(safe-area-inset-right, 0px));
+	--safe-area-inset-bottom: var(--roam-safe-bottom, env(safe-area-inset-bottom, 0px));
+	--safe-area-inset-left: var(--roam-safe-left, env(safe-area-inset-left, 0px));
+}
+
+/* Pi's generic chrome bar: extend its background into the status area and keep items below it. */
+:global(html:not([data-roam-coding-phone]):not([style*="--titlebar-area-height"]) [data-frame] > header[data-title-bar]:not([data-top-bar="row"])) {
+	box-sizing: border-box;
+	block-size: auto !important;
+	min-block-size: calc(52px + var(--roam-safe-top-used)) !important;
+	padding-block-start: var(--roam-safe-top-used) !important;
+	background-color: var(--semantic-color-background-canvas);
+}
+
+/* Pi generic pages inside the chrome: keep the page background to the edges and move scroll/content clear of the
+ * gesture area (views that own a composer dock already handle the bottom themselves). */
+:global(html:not([data-roam-coding-phone]):not([style*="--titlebar-area-height"]) [data-frame][data-area="main"] > main[data-command-scope="main"]:not(:has([data-main-foot]))) {
+	padding-block-end: max(
+		var(--semantic-dimension-space-padding-x-large, 24px),
+		calc(var(--roam-safe-bottom-used) + 12px)
+	) !important;
+}
+
+/* Phone preference sheet (person's own modal route): its scrolling page clears the gesture bar. */
+:global(html [data-me="sheet"]) {
+	padding-block-end: var(--roam-safe-bottom-used);
+}
+
+/* ---------- Dock -> Coding / pull-back view transitions ---------- */
+
+::view-transition-group(root) {
+	animation-duration: 320ms;
+	animation-timing-function: cubic-bezier(0.22, 0.72, 0.24, 1);
+}
+
+/* Opening from the Dock / Coding icon: the old desktop stays still, the real Coding page slides up from below
+ * (compositor-only transform, no clip-path repaint, no DOM clone). */
+:global(html[data-roam-vt="open"])::view-transition-old(root) {
+	animation: none !important;
+	opacity: 1;
+	z-index: 1;
+}
+
+:global(html[data-roam-vt="open"])::view-transition-new(root) {
+	z-index: 2;
+	animation: roamDockOpen 320ms cubic-bezier(0.22, 0.78, 0.26, 1) both;
+}
+
+@keyframes roamDockOpen {
+	from {
+		transform: translate3d(0, 100%, 0);
+	}
+	to {
+		transform: translate3d(0, 0, 0);
+	}
+}
+
+/* Closing by pull-down release or the Home button: the real desktop appears underneath while the old Coding
+ * snapshot slides down and away, keeping its aspect ratio (translate only, never scaled/squashed). */
+:global(html[data-roam-vt="close"])::view-transition-new(root) {
+	z-index: 1;
+	animation: none !important;
+	opacity: 1;
+}
+
+:global(html[data-roam-vt="close"])::view-transition-old(root) {
+	z-index: 2;
+	animation: roamPageSlideDown 300ms cubic-bezier(0.32, 0.72, 0, 1) both;
+}
+
+@keyframes roamPageSlideDown {
+	from {
+		transform: translate3d(0, var(--roam-close-from-y, 0px), 0);
+	}
+	to {
+		transform: translate3d(0, 100%, 0);
+	}
+}
+
+@media (prefers-reduced-motion: reduce) {
+	:global(html[data-roam-vt])::view-transition-old(root),
+	:global(html[data-roam-vt])::view-transition-new(root) {
+		animation-duration: 1ms !important;
+	}
+}
+
+/* While a finger holds the phone Coding page (or it settles back), the page sits above the lightweight wallpaper
+ * backdrop; outside a pull #root is never raised, so Pi's body-level popups and menus always stay on top. */
+:global(html[data-roam-pull] #root) {
+	position: relative;
+	z-index: 1;
+}
+
+/* The view transition drives the opening itself; keep the old CSS rise off while it runs. */
+:global(html[data-roam-vt]) [data-coding-app][data-roam-came-from] {
+	animation: none !important;
+}

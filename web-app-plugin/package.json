@@ -1,0 +1,41 @@
+{
+	"name": "roam-web-apps",
+	"version": "0.1.0",
+	"description": "把本机运行的多个 Web 服务（例如 SillyTavern）注册为 Roam 桌面入口：每个应用有稳定独立的回环地址与 Cookie/存储隔离，端口被占或上游不对时明确报错。",
+	"keywords": [
+		"pi-roam-plugin"
+	],
+	"license": "UNLICENSED",
+	"type": "module",
+	"exports": {
+		"./contract": "./contract.ts"
+	},
+	"engines": {
+		"node": ">=26.15.1"
+	},
+	"peerDependencies": {
+		"@earendil-works/pi-roam": "^1.12.0"
+	},
+	"files": [
+		"CHANGELOG.md",
+		"plugin.json",
+		"messages.ts",
+		"plugin.ts",
+		"contract.ts",
+		"config.ts",
+		"proxy.ts",
+		"service.ts",
+		"server.ts",
+		"web.tsx",
+		"web-apps.module.css",
+		"README.md",
+		"ANDROID.md",
+		"CHANGELOG.md",
+		"config.example.json",
+		"tsconfig.json",
+		"biome.json"
+	],
+	"devDependencies": {
+		"@earendil-works/pi-roam": "1.12.0"
+	}
+}

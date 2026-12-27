@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Roam</string>
+    <string name="launcher_roam">Roam 小芽</string>
+    <string name="launcher_orange">Roam 橘子</string>
+    <string name="launcher_blue">Roam 小浪</string>
+</resources>

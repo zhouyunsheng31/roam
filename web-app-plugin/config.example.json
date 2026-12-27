@@ -1,0 +1,15 @@
+{
+	"version": 1,
+	"portMin": 18700,
+	"portMax": 18799,
+	"probeIntervalMs": 5000,
+	"apps": [
+		{
+			"id": "tavern",
+			"title": "SillyTavern",
+			"upstream": "http://127.0.0.1:8000",
+			"verify": { "path": "/", "contains": "SillyTavern" },
+			"enabled": true
+		}
+	]
+}

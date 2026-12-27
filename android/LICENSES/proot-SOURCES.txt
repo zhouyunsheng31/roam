@@ -1,0 +1,53 @@
+Operit2 v2.0.0-rc.3 Android arm64 PRoot + loader 来源与固定值
+==============================================================
+
+Operit2 仓库
+  https://github.com/AAswordman/Operit2
+  标签: v2.0.0-rc.3
+  标签提交: f2528334d084e63f43a426f33b63790f0f1dba12
+  GitHub release 页面: https://github.com/AAswordman/Operit2/releases/tag/v2.0.0-rc.3
+  Release 发布时间: 2026-12-25T18:12:57Z
+  发布资产: operit2-app-android-arm64-v8a-2.0.0-rc.3.apk
+    大小: 236584288 字节
+    URL: https://github.com/AAswordman/Operit2/releases/download/v2.0.0-rc.3/operit2-app-android-arm64-v8a-2.0.0-rc.3.apk
+    ETag: "0x8DF62B25AE09EDE"
+    SHA-256: eab3ff61e4a2ec2876e5251160cdcdb29fd3b713b1d03f2a6cf168f794398280
+
+PRoot (Termux fork)
+  仓库: https://github.com/termux/proot
+  标签: v5.1.107.78
+  归档: https://github.com/termux/proot/archive/refs/tags/v5.1.107.78.tar.gz
+  SHA-256: f3377ba49dcd833370420c34c5081b4c243ecbb85b2a9881a4f4586012599afa
+  （与 Operit2 tools/runtime/android/fetch_sources.ps1 固定值一致）
+
+talloc
+  仓库: https://www.samba.org/ftp/talloc/
+  版本: 2.4.3
+  归档: https://www.samba.org/ftp/talloc/talloc-2.4.3.tar.gz
+  SHA-256: dc46c40b9f46bb34dd97fe41f548b0e8b247b77a918576733c528e83abd854dd
+  （与 Operit2 tools/runtime/android/fetch_sources.ps1 固定值一致）
+
+Operit2 补丁
+  路径: tools/runtime/android/patches/termux-proot-operit-android.patch
+  固定提交: f2528334d084e63f43a426f33b63790f0f1dba12
+  SHA-256: 8362ea556bdec0d15442b7a5e0f8e2eb068cfa5e119101e1a07dadacb439b304
+
+构建脚本
+  路径: tools/runtime/android/build_android_tools_wsl.sh
+  固定提交: f2528334d084e63f43a426f33b63790f0f1dba12
+  SHA-256: 80c335d592b71f3c6d4446d660ebbaa377b9095d54421d8cacc82661152a06ec
+
+源码固定值脚本
+  路径: tools/runtime/android/fetch_sources.ps1
+  固定提交: f2528334d084e63f43a426f33b63790f0f1dba12
+  SHA-256: da06481a3da25797d9f4dc9c6ca3532d4ac41ffba08bf996c42ad1743862b29d
+
+Android NDK
+  版本: r29-beta4
+  URL: https://dl.google.com/android/repository/android-ndk-r29-beta4-linux.zip
+  （未随包分发；见 build/fetch_ndk_wsl.sh）
+
+运行时环境参考（非 PRoot 二进制源码，仅作启动参数说明）
+  路径: hosts/android/src/runtime_common.rs
+  固定提交: f2528334d084e63f43a426f33b63790f0f1dba12
+  SHA-256: 9d6522560df296e705a98d4086d03018709e46499d7a5b918dc6f074a9241c94

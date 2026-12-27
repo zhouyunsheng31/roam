@@ -1,0 +1,175 @@
+/* Roam native home extras: loading page, Settings app shell and the home app's full viewport frame. */
+
+.root {
+	position: relative;
+	inline-size: 100%;
+	block-size: 100dvh;
+	min-block-size: 100dvh;
+	overflow: hidden;
+	background: #0d1117;
+}
+
+.launcher {
+	inline-size: 100%;
+	block-size: 100dvh;
+}
+
+/* Loading page: calm dark screen in the spirit of Operit's startup while Pi's shared state arrives. */
+.loading {
+	position: fixed;
+	inset: 0;
+	display: grid;
+	place-items: center;
+	overflow: hidden;
+	background: radial-gradient(120% 90% at 50% 0%, #1a3c33 0%, #0d1117 55%, #080b10 100%);
+	color: #f8f3e5;
+	font-family: "Noto Sans CJK SC", "Noto Sans SC", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+}
+
+.loadingGlow {
+	position: absolute;
+	inset: -20%;
+	background: radial-gradient(50% 40% at 50% 55%, rgba(232, 69, 28, 0.18), transparent 70%);
+	filter: blur(20px);
+	pointer-events: none;
+}
+
+.loadingCard {
+	position: relative;
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	gap: 10px;
+	padding: 24px;
+}
+
+.loadingLogo {
+	inline-size: 84px;
+	block-size: 84px;
+	border-radius: 26px;
+}
+
+.loadingTitle {
+	font-size: 30px;
+	font-weight: 800;
+	letter-spacing: 0.04em;
+}
+
+.loadingText {
+	font-size: 13px;
+	opacity: 0.72;
+	letter-spacing: 0.04em;
+}
+
+.loadingBar {
+	inline-size: 132px;
+	block-size: 4px;
+	margin-block-start: 6px;
+	border-radius: 999px;
+	background: rgba(248, 243, 229, 0.16);
+	overflow: hidden;
+}
+
+.loadingBar i {
+	display: block;
+	inline-size: 42%;
+	block-size: 100%;
+	border-radius: inherit;
+	background: linear-gradient(90deg, #e8451c, #f2c14e);
+	animation: roam-loading-slide 1.15s ease-in-out infinite;
+}
+
+@keyframes roam-loading-slide {
+	0% {
+		transform: translateX(-110%);
+	}
+	100% {
+		transform: translateX(340%);
+	}
+}
+
+@media (prefers-reduced-motion: reduce) {
+	.loadingBar i {
+		animation: none;
+		inline-size: 100%;
+		opacity: 0.6;
+	}
+}
+
+/* Settings app shell: its own header with an obvious way back to the desktop, then Pi's real Settings face. */
+.settingsApp {
+	position: relative;
+	display: flex;
+	flex-direction: column;
+	inline-size: 100%;
+	block-size: 100dvh;
+	min-block-size: 100dvh;
+	overflow: hidden;
+	background: #f8f3e5;
+	color: #143d2f;
+	font-family: "Noto Sans CJK SC", "Noto Sans SC", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+}
+
+.settingsBar {
+	position: relative;
+	z-index: 2;
+	display: grid;
+	grid-template-columns: 1fr auto 1fr;
+	align-items: center;
+	block-size: 54px;
+	padding: 0 max(14px, env(safe-area-inset-left));
+	padding-block-start: env(safe-area-inset-top);
+	box-sizing: content-box;
+	background: rgba(248, 243, 229, 0.94);
+	border-block-end: 1px solid rgba(20, 61, 47, 0.12);
+	backdrop-filter: blur(14px);
+}
+
+.backHome {
+	justify-self: start;
+	display: inline-flex;
+	align-items: center;
+	gap: 4px;
+	block-size: 38px;
+	padding: 0 12px 0 8px;
+	border-radius: 999px;
+	background: rgba(20, 61, 47, 0.08);
+	color: #143d2f;
+	font-size: 14px;
+	font-weight: 700;
+	text-decoration: none;
+}
+
+.backHome:hover {
+	background: rgba(20, 61, 47, 0.14);
+}
+
+.backHome span {
+	font-size: 20px;
+	line-height: 1;
+}
+
+.settingsTitle {
+	display: inline-flex;
+	align-items: center;
+	gap: 6px;
+	font-size: 16px;
+}
+
+.settingsTitle svg {
+	inline-size: 18px;
+	block-size: 18px;
+}
+
+.settingsBarEnd {
+	justify-self: end;
+}
+
+.settingsMain {
+	flex: 1;
+	min-block-size: 0;
+	overflow: auto;
+	-webkit-overflow-scrolling: touch;
+	padding: 0 0 env(safe-area-inset-bottom);
+	background: #f8f3e5;
+}

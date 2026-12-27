@@ -1,0 +1,4 @@
+# Vendored Operit2 v2.0.0-rc.3 Android arm64 PRoot runtime (installed unchanged as libproot.so / libproot_loader.so)
+289ced9c7ecad70e7355d400ad94847a7edbcabb8656b4ce640cb7b366ade6bd  vendor/proot-operit2-v2.0.0-rc.3-arm64
+b5a0e987562ebf83e5b04168991f4cadb09c0d1a3604b9d55549a9282497eedf  vendor/proot-loader-operit2-v2.0.0-rc.3-arm64
+7a9338e71ce23444d2401cad17f6c76c3a7d8c3f4008a3effbb45db697626681  LICENSES/proot-source/operit2-v2.0.0-rc.3-proot-source.zip

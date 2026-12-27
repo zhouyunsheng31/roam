@@ -1,0 +1,100 @@
+#!/usr/bin/env bash
+# Fast read-only preflight before building Roam Pocket 0.2.2 (versionCode 5).
+# Verifies the native-home overlay manifest matches the unpacked runtime tree,
+# the pinned Operit2 PRoot/loader are intact, and optional build scripts exist.
+# Makes no network requests and writes nothing.
+set -euo pipefail
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+MANIFEST="${ROAM_NATIVE_HOME_MANIFEST:-$ROOT/../native-home/dist/manifest.json}"
+RUNTIME="${ROAM_PI_ROAM_DIR:-$ROOT/../native-home/runtime/pi-roam-1.12.0}"
+PROOT="$ROOT/vendor/proot-operit2-v2.0.0-rc.3-arm64"
+LOADER="$ROOT/vendor/proot-loader-operit2-v2.0.0-rc.3-arm64"
+KEYSTORE="$ROOT/.signing/roam-pocket-test.p12"
+PASSFILE="$ROOT/.signing/roam-pocket-test.pass"
+PIN_CERT="${ROAM_EXPECT_CERT_SHA:-}"
+PIN_PROOT="289ced9c7ecad70e7355d400ad94847a7edbcabb8656b4ce640cb7b366ade6bd"
+PIN_LOADER="b5a0e987562ebf83e5b04168991f4cadb09c0d1a3604b9d55549a9282497eedf"
+TOOLS="${ROAM_TOOLS:-$ROOT/.cache/tools}"
+
+fail() { echo "PREFLIGHT FAIL: $*" >&2; exit 1; }
+ok() { echo "PASS  $*"; }
+
+[ -f "$MANIFEST" ] || fail "missing native-home manifest: $MANIFEST"
+[ -f "$RUNTIME/package.json" ] || fail "missing native-home runtime: $RUNTIME"
+[ -f "$PROOT" ] || fail "missing pinned PRoot: $PROOT"
+[ -f "$LOADER" ] || fail "missing pinned loader: $LOADER"
+[ "$(sha256sum "$PROOT" | awk '{print $1}')" = "$PIN_PROOT" ] || fail "PRoot sha mismatch"
+[ "$(sha256sum "$LOADER" | awk '{print $1}')" = "$PIN_LOADER" ] || fail "loader sha mismatch"
+ok "Operit2 v2.0.0-rc.3 PRoot/loader pinned bytes unchanged"
+
+python3 - "$RUNTIME" "$MANIFEST" "$ROOT/../boot-perf/apply_prewarm.py" "$ROOT/.cache/dl/proot-x86_64-static" "$ROOT/../boot-022/apply_opt.py" "$ROOT/../hot-apply/apply_hot_apply.py" <<'PY'
+import hashlib, json, os, sys
+runtime, manifest_path, prewarm_script, proot_x86, apply_opt_script, hot_apply_script = sys.argv[1:7]
+m = json.load(open(manifest_path))
+base = m.get('base') or {}
+if str(base.get('version')) != '1.12.0':
+    print('PREFLIGHT FAIL: manifest base version is', base.get('version')); sys.exit(1)
+pkg = json.load(open(os.path.join(runtime, 'package.json')))
+if str(pkg.get('version')) != '1.12.0':
+    print('PREFLIGHT FAIL: runtime package version is', pkg.get('version')); sys.exit(1)
+bad = []
+for f in m.get('files', []):
+    p = os.path.join(runtime, f['path'])
+    if not os.path.isfile(p):
+        bad.append('missing ' + f['path']); continue
+    h = hashlib.sha256(open(p, 'rb').read()).hexdigest()
+    if h != f['sha256']:
+        bad.append('sha mismatch ' + f['path'])
+if bad:
+    print('PREFLIGHT FAIL: runtime does not match overlay manifest (' + '; '.join(bad[:6]) + ')')
+    sys.exit(1)
+if not os.path.isfile(os.path.join(runtime, 'dist/pi-roam.js')):
+    print('PREFLIGHT FAIL: runtime missing dist/pi-roam.js'); sys.exit(1)
+if not os.path.isdir(os.path.join(runtime, 'node_modules')):
+    print('PREFLIGHT FAIL: runtime node_modules missing'); sys.exit(1)
+main_js = os.path.join(runtime, 'dist/main.js')
+src = open(main_js, encoding='utf-8').read()
+if not os.path.isfile(prewarm_script):
+    print('PREFLIGHT FAIL: missing boot-perf script: ' + prewarm_script); sys.exit(1)
+if not os.path.isfile(proot_x86):
+    print('INFO  x86_64 PRoot will be downloaded by tools/build_payload.sh: ' + proot_x86)
+if not os.path.isfile(apply_opt_script):
+    print('PREFLIGHT FAIL: missing boot-022 apply_opt.py: ' + apply_opt_script); sys.exit(1)
+if not os.path.isfile(hot_apply_script):
+    print('PREFLIGHT FAIL: missing hot-apply script: ' + hot_apply_script); sys.exit(1)
+anchors = {
+    'prewarm': ('...options.facetCache===void 0?{}:{cache:options.facetCache},', 1),
+    'apply-base': ('fresh2=()=>buildBase(entry2,this.#platform,this.#prefix,resolved2,context)', 1),
+    'apply-loopback': ('serve2=async request2=>building.file(request2.path,request2.headers.get("accept-encoding"))', 1),
+}
+# apply_opt's facet anchor is inserted by apply_prewarm.py; verify it exists in the
+# prewarm hook source so preflight still proves the post-prewarm apply_opt anchor.
+prewarm_src = open(prewarm_script, encoding='utf-8').read()
+if prewarm_src.count('const {FacetCache}=await import("@earendil-works/chord/plugins");') < 1:
+    print('PREFLIGHT FAIL: apply_prewarm.py no longer inserts the apply_opt facet anchor'); sys.exit(1)
+for name,(anchor,want) in anchors.items():
+    got=src.count(anchor)
+    if got != want:
+        print('PREFLIGHT FAIL: %s anchor count=%d in runtime main.js (expected %d)' % (name,got,want)); sys.exit(1)
+for marker in ('pi-roam-facet-cache-v1','pi-roam-hot-apply-v1','pi-roam-base-cache-v1'):
+    if marker in src:
+        print('PREFLIGHT FAIL: native-home runtime main.js is already patched (%s); patches must be staging-only' % marker); sys.exit(1)
+print('PASS  boot-perf apply_prewarm.py present (sha256=%s)' % hashlib.sha256(open(prewarm_script, 'rb').read()).hexdigest())
+print('PASS  boot-022 apply_opt.py present (sha256=%s), hot-apply present (sha256=%s)' % (
+    hashlib.sha256(open(apply_opt_script,'rb').read()).hexdigest(),
+    hashlib.sha256(open(hot_apply_script,'rb').read()).hexdigest()))
+print('PASS  runtime dist/main.js is unpatched with exactly 1 anchor for prewarm/applyOpt/hot-apply')
+print('PASS  native-home overlay matches runtime: files=%d overlayTreeSha256=%s' % (len(m.get('files', [])), m.get('overlayTreeSha256', '')))
+print('PASS  launcherUiSnapshotSha256=%s' % m.get('launcherUiSnapshotSha256', ''))
+print('INFO  manifest builtAt=%s' % m.get('builtAt', ''))
+PY
+
+if [ -n "$PIN_CERT" ] && [ -f "$ROOT/dist/Roam-0.2.1.apk" ] && [ -x "$TOOLS/build-tools/apksigner" ]; then
+  CERT="$("$TOOLS/build-tools/apksigner" verify --print-certs "$ROOT/dist/Roam-0.2.1.apk" 2>/dev/null | sed -n 's/^Signer #1 certificate SHA-256 digest: //p' | head -1)"
+  [ "$CERT" = "$PIN_CERT" ] || fail "0.2.1 APK certificate pin changed: $CERT"
+  ok "0.2.1 APK still carries expected signing certificate ($CERT)"
+else
+  echo "INFO  signing certificate pin skipped (set ROAM_EXPECT_CERT_SHA to check a release pin)"
+fi
+echo "INFO  next: ./build.sh, then ./verify.sh dist/Roam-0.2.2.apk"
+echo "PREFLIGHT: PASS (ready for ./build.sh 0.2.2 / 5)"

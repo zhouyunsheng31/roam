@@ -1,0 +1,7 @@
+{
+	"$schema": "https://pi.dev/schemas/pi-roam-plugin.schema.json",
+	"name": "roam.environment",
+	"version": "0.2.0",
+	"title": "Roam Agent Environment",
+	"description": "Adds only the real Android/PRoot runtime observation and Pi session context to the Roam agent prompt; no identity, rules or instructions."
+}

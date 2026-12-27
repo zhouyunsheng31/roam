@@ -1,0 +1,6 @@
+# Files that a previous release overlay overrode but the current overlay no longer
+# overrides (they return to the payload BASE original). build_payload ships the
+# current payload's BASE original for these paths in manifest.restoredBaseFiles
+# and the piUpdate plan, so upgrades overwrite any old overlay version and fresh
+# installs remain byte-identical to the full payload extraction.
+opt/pi-roam/plugins/coding/session-frame.tsx

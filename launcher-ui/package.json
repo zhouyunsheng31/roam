@@ -1,0 +1,15 @@
+{
+  "name": "roam-launcher-ui",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Roam launcher UI module for Pi Roam native Home: single original phone desktop, pages, drag, original-color wallpapers, avatars, Dock (no theme switcher).",
+  "exports": {
+    ".": "./src/index.tsx"
+  },
+  "scripts": {
+    "assets": "node scripts/build-assets.mjs",
+    "test": "node --test test/layout.test.mjs",
+    "check:bundle": "node scripts/check-module.mjs"
+  }
+}

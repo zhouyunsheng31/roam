@@ -1,0 +1,9 @@
+{
+	"$schema": "https://pi.dev/schemas/pi-roam-plugin.schema.json",
+	"name": "roam.webapps",
+	"version": "0.1.0",
+	"title": "本地 Web 应用",
+	"description": "把本机运行的多个 Web 服务（例如 SillyTavern）注册为 Roam 桌面入口：每个应用有稳定独立的回环地址与 Cookie/存储隔离，端口被占或上游不对时明确报错。",
+	"icon": "public",
+	"default": "on"
+}

@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- API 29+ system dark mode must never force-dark the local Pi Roam page:
+         the desktop wallpaper/theme colors are chosen in the page itself. -->
+    <style name="AppTheme" parent="android:Theme.Material.Light.NoActionBar">
+        <item name="android:windowBackground">@color/pocket_surface</item>
+        <item name="android:colorAccent">@color/pocket_accent</item>
+        <item name="android:statusBarColor">@color/pocket_surface</item>
+        <item name="android:navigationBarColor">@color/pocket_surface</item>
+        <item name="android:windowLightStatusBar">true</item>
+        <item name="android:windowActionModeOverlay">true</item>
+        <item name="android:forceDarkAllowed">false</item>
+    </style>
+</resources>
