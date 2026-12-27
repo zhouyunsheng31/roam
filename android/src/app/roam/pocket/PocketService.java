@@ -5,6 +5,8 @@ import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
 import android.app.Service;
+import android.content.BroadcastReceiver;
+import android.content.Context;
 import android.content.Intent;
 import android.graphics.drawable.Icon;
 import android.os.Build;
@@ -20,6 +22,20 @@ public class PocketService extends Service {
     public static final String ACTION_STOP = "app.roam.pocket.action.STOP_SERVER";
     private static final String CHANNEL_ID = "roam_runtime";
     private static final int NOTIF_ID = 1;
+
+    // A package replacement kills even foreground services. Only resume a
+    // previously live server; do not turn an update into a first launch.
+    public static final class AfterUpdate extends BroadcastReceiver {
+        @Override public void onReceive(Context context, Intent intent) {
+            if (!Intent.ACTION_MY_PACKAGE_REPLACED.equals(intent.getAction())) return;
+            if (!PocketRuntime.wasReadyBeforeUpdate(context)) return;
+            try {
+                context.startForegroundService(new Intent(context, PocketService.class));
+            } catch (IllegalStateException | SecurityException denied) {
+                // Background start disallowed: normal Activity startup still works.
+            }
+        }
+    }
 
     private PocketRuntime runtime;
     private final Handler main = new Handler(Looper.getMainLooper());
@@ -108,6 +124,9 @@ public class PocketService extends Service {
         if (snapshot.phase != StatusSnapshot.Phase.ERROR
                 && snapshot.phase != StatusSnapshot.Phase.DEGRADED) {
             runtime.start();
+            // Android may recreate the foreground service with a null intent
+            // after a memory kill. ACTION_STOP above still opts out explicitly.
+            return START_STICKY;
         }
         return START_NOT_STICKY;
     }

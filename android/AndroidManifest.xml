@@ -74,6 +74,12 @@
             </intent-filter>
         </activity-alias>
 
+        <receiver android:name=".PocketService$AfterUpdate" android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
+
         <service
             android:name=".PocketService"
             android:exported="false" />

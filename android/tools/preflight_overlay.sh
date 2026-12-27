@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Fast read-only preflight before building Roam Pocket 0.2.4 (versionCode 7).
 # Verifies the native-home overlay manifest matches the unpacked runtime tree,
-# the pinned Operit2 PRoot/loader are intact, the instant-start/ui dist and
+# the pinned Operit2 PRoot/loader are intact, the
 # boot-023 files are present, and optional build scripts exist.
 # Makes no network requests and writes nothing.
 set -euo pipefail
@@ -100,26 +100,6 @@ print('PASS  native-home overlay matches runtime: files=%d overlayTreeSha256=%s'
 print('PASS  launcherUiSnapshotSha256=%s' % m.get('launcherUiSnapshotSha256', ''))
 print('INFO  manifest builtAt=%s' % m.get('builtAt', ''))
 PY
-
-INSTANT_UI="${ROAM_INSTANT_UI_DIR:-$ROOT/../instant-start/ui}"
-if [ -f "$INSTANT_UI/dist/index.html" ] && [ -f "$INSTANT_UI/dist/manifest.json" ]; then
-  python3 - "$INSTANT_UI/dist" <<'PYI'
-import hashlib, json, os, sys
-d = sys.argv[1]
-m = json.load(open(os.path.join(d, "manifest.json"), encoding="utf-8"))
-raw = open(os.path.join(d, "index.html"), "rb").read()
-if m.get("sha256") != hashlib.sha256(raw).hexdigest() or m.get("bytes") != len(raw):
-    print("PREFLIGHT FAIL: instant ui manifest does not match index.html"); sys.exit(1)
-if "<!--ROAM_INSTANT_BOOT_SLOT-->" not in raw.decode("utf-8"):
-    print("PREFLIGHT FAIL: instant ui index missing boot slot"); sys.exit(1)
-if (m.get("offline") or {}).get("noExternalRequests") is not True:
-    print("PREFLIGHT FAIL: instant ui offline check not passed"); sys.exit(1)
-print("PASS  instant ui dist consistent: bytes=%d sha256=%s launcherUiTreeSha=%s" % (
-    len(raw), m.get("sha256",""), m.get("launcherUiTreeSha","")))
-PYI
-else
-  fail "missing instant ui dist: $INSTANT_UI/dist/index.html (build instant-start/ui first)"
-fi
 
 PIN_APK=""
 for cand in "$ROOT/dist/Roam-0.2.3.apk" "$ROOT/dist/Roam-0.2.2.apk"; do

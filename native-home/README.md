@@ -59,8 +59,7 @@ cd native-home
 
 产物：
 
-- `runtime/pi-roam-1.12.0/`：完整本地运行树（供 `../android/tools/build_payload.sh` 打包、供
-  `../instant-start/ui` 构建借用依赖，也用于本地测试）。
+- `runtime/pi-roam-1.12.0/`：完整本地运行树（供 `../android/tools/build_payload.sh` 打包，也用于本地测试）。
 - `dist/pi-roam-overlay/` + `dist/apply.sh <pi-roam-root>`：仅覆盖到已有 Pi Roam 1.12.0 安装根的最小 overlay。
 - `dist/manifest.json`：`overlayTreeSha256` 见构建输出（公开树源码构建结果记录在发布校验中）。
 

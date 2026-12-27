@@ -17,7 +17,7 @@
 | --- | --- | --- |
 | Pi Roam npm tarball (`@earendil-works/pi-roam`) | `1.12.0`, `https://registry.npmjs.org/@earendil-works/pi-roam/-/pi-roam-1.12.0.tgz` | SHA-256 `eda59f1b29dae416a39db9d6ce753ef80c1636cb8712a05e5c524ce376de2a41`；解压到 `native-home/runtime/` |
 | Pi Roam 上游 LICENSE 文本 | `https://raw.githubusercontent.com/earendil-works/pi/main/LICENSE` | SHA-256 `4780a6e9d4b2213784027092b8f305d49059728495fab1ddb93f3c6fb8b283c7`；写入 payload `/opt/pi-roam/LICENSE` |
-| Pi Roam 运行依赖（npm） | 由 npm 解析安装到 `native-home/.cache/pi-roam-1.12.0-deps`（`--omit=dev --omit=peer`）；也可用 `PI_ROAM_NODE_MODULES` 提供已有依赖 | 直接依赖见下表；`instant-start/ui` 构建只读借用其中的 `react` / `react-dom` / `esbuild`，不另下载 |
+| Pi Roam 运行依赖（npm） | 由 npm 解析安装到 `native-home/.cache/pi-roam-1.12.0-deps`（`--omit=dev --omit=peer`）；也可用 `PI_ROAM_NODE_MODULES` 提供已有依赖 | 直接依赖见下表 |
 | Ubuntu Base rootfs | `24.04.3` (noble) arm64，`https://cdimage.ubuntu.com/ubuntu-base/releases/24.04/release/ubuntu-base-24.04.3-base-arm64.tar.gz` | SHA-256 `7b2dced6dd56ad5e4a813fa25c8de307b655fdabc6ea9213175a92c48dabb048` |
 | Node.js guest runtime | `v26.15.1` linux-arm64，`https://nodejs.org/dist/v26.15.1/node-v26.15.1-linux-arm64.tar.xz` | SHA-256 `47740c479c839dec174bfffccda8207540211c4d33031759fa168472f2fa6420` |
 | libatomic1 | `14-20240412-0ubuntu1` arm64，`http://ports.ubuntu.com/ubuntu-ports/pool/main/g/gcc-14/libatomic1_14-20240412-0ubuntu1_arm64.deb` | SHA-256 `017fa4bd88e8ff1cbaf75a26765b8c1255a5cd91d6ce838273bcb64190f15e37` |
@@ -69,13 +69,6 @@
 | `ws` | `8.23.2` |
 
 传递依赖由 npm 按各依赖声明的范围解析；如需固定依赖树，请在发布时记录 `native-home/.cache/pi-roam-1.12.0-deps/package-lock.json` 或直接归档对应 `node_modules`（不入本仓库）。
-
-## 即时桌面 UI（`instant-start/ui/`）
-
-- 无额外 npm 下载：`scripts/build.mjs` 只读使用上面安装的 Pi Roam `node_modules` 中的 `react@19.3.0`、`react-dom@19.3.0`、`esbuild@0.28.2`。
-- 构建前必须先构建 `native-home/`，或通过 `PI_ROAM_NODE_MODULES` 指向已有依赖目录。
-- `instant-start/ui/source-lock.json` 锁定 `launcher-ui/src` 逐文件 SHA-256 与树哈希；当前树哈希为 `be5d8d3d77ca93a61891c7fa3b771c8007eca8bf75bc1a840a6cb7b3e1b2f5e2`。
-- 输出 `dist/index.html` 与 `dist/manifest.json` 由 `android/build.sh` 校验后打包进 `assets/instant/`；不提交生成产物。
 
 ## 启动优化（boot-023 fast23）
 

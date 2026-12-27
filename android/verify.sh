@@ -113,44 +113,17 @@ if grep -qE 'LauncherBlue' $TMP/roam-pocket-manifest.txt; then ok "LauncherBlue 
 
 # 4. APK entries
 unzip -l "$APK" > $TMP/roam-pocket-entries.txt
-for entry in classes.dex lib/arm64-v8a/libproot.so assets/payload/roam-linux-arm64.tar.gz assets/payload/manifest.json assets/instant/index.html assets/instant/manifest.json assets/build-meta.json; do
+for entry in classes.dex lib/arm64-v8a/libproot.so assets/payload/roam-linux-arm64.tar.gz assets/payload/manifest.json assets/build-meta.json; do
   if grep -q " $entry\$" $TMP/roam-pocket-entries.txt; then ok "entry $entry"; else bad "missing entry $entry"; fi
 done
-# bundled instant desktop integrity (same launcher-ui source, single-file build)
-if unzip -p "$APK" assets/instant/index.html > $TMP/roam-pocket-instant.html 2>/dev/null \
-   && unzip -p "$APK" assets/instant/manifest.json > $TMP/roam-pocket-instant.json 2>/dev/null; then
-  INSTANT_SHA="$(sha256sum $TMP/roam-pocket-instant.html | awk '{print $1}')"
-  INSTANT_BYTES="$(stat -c %s $TMP/roam-pocket-instant.html)"
-  if python3 - "$TMP/roam-pocket-instant.json" "$INSTANT_SHA" "$INSTANT_BYTES" $TMP/roam-pocket-instant.html <<'PYI'
-import json, sys
-m = json.load(open(sys.argv[1], encoding="utf-8"))
-sha, size, html_path = sys.argv[2], int(sys.argv[3]), sys.argv[4]
-if m.get("entry") != "index.html": raise SystemExit("manifest entry != index.html")
-if m.get("sha256") != sha: raise SystemExit("manifest sha256 mismatch (%s vs %s)" % (m.get("sha256"), sha))
-if m.get("bytes") != size: raise SystemExit("manifest bytes mismatch")
-if (m.get("offline") or {}).get("noExternalRequests") is not True:
-    raise SystemExit("offline.noExternalRequests must be true")
-text = open(html_path, encoding="utf-8").read()
-if "<!--ROAM_INSTANT_BOOT_SLOT-->" not in text: raise SystemExit("missing boot slot placeholder")
-if "__ROAM_INSTANT_BOOT__" not in text: raise SystemExit("missing boot payload reader")
-if "__RoamInstantNative" not in text: raise SystemExit("missing instant bridge name")
-if "data-roam-instant-handoff" not in text: raise SystemExit("missing handoff panel hook")
-if not m.get("launcherUiTreeSha"): raise SystemExit("missing launcherUiTreeSha")
-print("ok launcherUiTreeSha=%s" % m.get("launcherUiTreeSha"))
-PYI
-  then
-    ok "instant desktop bundle matches its manifest (sha=$INSTANT_SHA bytes=$INSTANT_BYTES, launcher-ui source locked, boot slot + bridge + handoff hooks)"
-  else
-    bad "instant desktop bundle manifest/content check failed"
-  fi
-  CHANNEL="$(unzip -p "$APK" assets/build-meta.json 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin).get("channel",""))' 2>/dev/null || true)"
-  case "$CHANNEL" in
-    internal|public) ok "build-meta channel=$CHANNEL" ;;
-    *) bad "invalid/missing build-meta channel: $CHANNEL" ;;
-  esac
-else
-  bad "cannot read assets/instant/* from APK"
+if grep -q 'assets/instant/' "$TMP/roam-pocket-entries.txt"; then
+  bad "unexpected instant desktop assets"
 fi
+CHANNEL="$(unzip -p "$APK" assets/build-meta.json 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin).get("channel",""))' 2>/dev/null || true)"
+case "$CHANNEL" in
+  internal|public) ok "build-meta channel=$CHANNEL" ;;
+  *) bad "invalid/missing build-meta channel: $CHANNEL" ;;
+esac
 if grep -qE ' lib/(x86|x86_64|armeabi)' $TMP/roam-pocket-entries.txt; then bad "foreign ABI libs present"; else ok "only arm64 native library"; fi
 if grep -qE '\.(p12|pass|jks)$' $TMP/roam-pocket-entries.txt; then bad "signing material inside APK"; else ok "no signing material inside APK"; fi
 
@@ -330,11 +303,11 @@ if [ "$EXPECTED_VERSION" = "0.2.2" ] || [ "$EXPECTED_VERSION" = "0.2.3" ] || [ "
   done
 fi
 if [ "$EXPECTED_VERSION" = "0.2.3" ] || [ "$EXPECTED_VERSION" = "0.2.4" ]; then
-  for cls in 'Lapp/roam/pocket/MiniJson;' 'Lapp/roam/pocket/InstantFingerprint;' 'Lapp/roam/pocket/InstantStateStore;' 'Lapp/roam/pocket/InstantHandoff;' 'Lapp/roam/pocket/InstantPage;' 'Lapp/roam/pocket/InstantScripts;' 'Lapp/roam/pocket/MetricsPromptPosition;' 'Lapp/roam/pocket/PiDbSeedReader;' 'Lapp/roam/pocket/StartupMetricsClient;' 'Landroidx/webkit/JavaScriptReplyProxy;'; do
+  for cls in 'Lapp/roam/pocket/MiniJson;' 'Lapp/roam/pocket/PiScripts;' 'Lapp/roam/pocket/MetricsPromptPosition;' 'Lapp/roam/pocket/StartupMetricsClient;' 'Landroidx/webkit/JavaScriptReplyProxy;'; do
     if grep -qF "$cls" $TMP/roam-pocket-dex-strings.txt; then ok "dex has $cls (0.2.3+)"; else bad "dex missing $cls (0.2.3+)"; fi
   done
-  for marker in 'https://instant.roam.local' '__RoamInstantNative' 'roam-instant-boot' 'wallpaper.dataurl' 'omitWallpaper' 'promptYield' 'instant-pending.json' 'instant-desktop.json' 'saveChunk' 'data-roam-state-hash' 'data-roam-coding-send-ready' 'getStartupMetricsSettings' 'setStartupMetricsConsent'; do
-    if grep -qF "$marker" $TMP/roam-pocket-dex-strings.txt; then ok "dex carries instant/metrics marker: $marker"; else bad "dex missing instant/metrics marker: $marker"; fi
+  for marker in 'promptYield' 'data-roam-coding-send-ready' 'getStartupMetricsSettings' 'setStartupMetricsConsent'; do
+    if grep -qF "$marker" $TMP/roam-pocket-dex-strings.txt; then ok "dex carries Pi/metrics marker: $marker"; else bad "dex missing Pi/metrics marker: $marker"; fi
   done
   if grep -qE 'https://154\.219\.117\.27:18796/v1/startup-metrics' $TMP/roam-pocket-dex-strings.txt; then
     ok "dex carries startup-metrics endpoint constant (no request before consent)"
@@ -342,12 +315,8 @@ if [ "$EXPECTED_VERSION" = "0.2.3" ] || [ "$EXPECTED_VERSION" = "0.2.4" ]; then
     info "startup-metrics endpoint constant not in dex (metrics upload not enabled)"
   fi
 fi
-if [ "$EXPECTED_VERSION" = "0.2.4" ]; then
-  if grep -qF 'Lapp/roam/pocket/LaunchRecovery;' $TMP/roam-pocket-dex-strings.txt; then
-    ok "dex has LaunchRecovery (0.2.4 timeout/Pi recovery watchdog)"
-  else
-    bad "dex missing LaunchRecovery (0.2.4)"
-  fi
+if grep -qF '__RoamInstantNative' "$TMP/roam-pocket-dex-strings.txt"; then
+  bad "unexpected instant desktop bridge"
 fi
 for marker in 'roam-backups/pi-roam-plugins' 'PLUGIN_BACKUP_FAILED' 'roam-backups/pi-components' 'PI_BASE_INCOMPATIBLE'; do
   if grep -qF "$marker" $TMP/roam-pocket-dex-strings.txt; then ok "dex carries upgrade/backup marker: $marker"; else bad "dex missing upgrade/backup marker: $marker"; fi

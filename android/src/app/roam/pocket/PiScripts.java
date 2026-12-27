@@ -6,8 +6,8 @@ package app.roam.pocket;
  * exact code with Node before it ever reaches a device. A broken quote in one
  * selector previously made the whole Pi probe a SyntaxError.
  */
-public final class InstantScripts {
-    private InstantScripts() {}
+public final class PiScripts {
+    private PiScripts() {}
 
     public static String helperJs() {
         return "(function(){"
@@ -57,18 +57,6 @@ public final class InstantScripts {
                 + "}catch(e){return '';}})()";
     }
 
-    public static String instantProbeJs() {
-        return "(function(){try{"
-                + "var l=document.querySelector('[data-roam-launcher]');"
-                + "var h=document.documentElement;"
-                + "var r=!!(l&&l.getAttribute('data-ready')==='true');"
-                + "var idle=h?(h.getAttribute('data-roam-instant-idle')!=='false'&&h.getAttribute('data-roam-instant-idle')!=='0'):true;"
-                + "var hd=!!document.querySelector('[data-roam-instant-handoff]');"
-                + "var pg=l?parseInt(l.getAttribute('data-roam-current-page')||'0',10)||0:0;"
-                + "return JSON.stringify({r:r,idle:idle&&!hd,page:pg,hd:hd});"
-                + "}catch(e){return '';}})()";
-    }
-
     public static String signInMarkerJs() {
         return "(function(){try{return !!(window.localStorage&&window.localStorage.getItem('pi.sign-in'));}catch(e){return false;}})()";
     }
@@ -81,40 +69,6 @@ public final class InstantScripts {
                 + "var l=document.querySelector('[data-roam-launcher]');"
                 + "if(l&&l.getAttribute('data-ready')==='true')return true;"
                 + "return false;}catch(e){return false;}})()";
-    }
-
-    public static String dockClickJs() {
-        return "(function(){try{"
-                + "var el=document.querySelector('[data-roam-dock] [data-roam-dock-field]')||document.querySelector('[data-roam-open-programming]');"
-                + "if(!el)return 'none';el.click();return 'ok';"
-                + "}catch(e){return 'err';}})()";
-    }
-
-    public static String appClickJs(String appId) {
-        return "(function(id){try{"
-                + "var els=document.querySelectorAll('[data-roam-app]');"
-                + "for(var i=0;i<els.length;i++){if(els[i].getAttribute('data-roam-app')===id){els[i].click();return 'ok';}}"
-                + "return 'none';}catch(e){return 'err';}})(" + MiniJson.stringify(appId == null ? "" : appId) + ")";
-    }
-
-    public static String codingFallbackJs() {
-        return "(function(){try{location.href='/?app=pi.coding.app';}catch(e){}})()";
-    }
-
-    public static String appFallbackJs(String appId) {
-        return "(function(id){try{location.href='/?app='+encodeURIComponent(id);}catch(e){}})("
-                + MiniJson.stringify(appId == null ? "" : appId) + ")";
-    }
-
-    public static String alignPageJs(int targetPage) {
-        return "(function(i){try{var ds=document.querySelectorAll('.rl-dot');if(!ds||ds.length===0)return 'none';"
-                + "var k=Math.max(0,Math.min(i,ds.length-1));var d=ds[k];if(!d)return 'none';d.click();return 'ok';"
-                + "}catch(e){return 'err';}})(" + Math.max(0, targetPage) + ")";
-    }
-
-    public static String readPageJs() {
-        return "(function(){try{var l=document.querySelector('[data-roam-launcher]');if(!l)return '';"
-                + "return l.getAttribute('data-roam-current-page')||'';}catch(e){return '';}})()";
     }
 
     public static String promptRectsJs() {
@@ -131,8 +85,8 @@ public final class InstantScripts {
     public static String promptYieldOnJs() {
         return "(function(){try{"
                 + "if(window.__roamPromptYieldFn)document.removeEventListener('pointerdown',window.__roamPromptYieldFn,true);"
-                + "window.__roamPromptYieldFn=function(){try{if(window.__RoamInstantNative&&window.__RoamInstantNative.postMessage){"
-                + "window.__RoamInstantNative.postMessage(JSON.stringify({method:'promptYield',params:{}}));}}catch(e){}};"
+                + "window.__roamPromptYieldFn=function(){try{if(window.__RoamBridge&&window.__RoamBridge.postMessage){"
+                + "window.__RoamBridge.postMessage(JSON.stringify({method:'promptYield',params:{}}));}}catch(e){}};"
                 + "document.addEventListener('pointerdown',window.__roamPromptYieldFn,true);"
                 + "}catch(e){}})()";
     }
@@ -152,27 +106,10 @@ public final class InstantScripts {
                 + "return false;}catch(e){return false;}})()";
     }
 
-    public static String instantBackJs() {
-        return "(function(){try{"
-                + "var c=document.querySelector('[data-roam-instant-handoff-cancel]');"
-                + "if(c){c.click();return true;}"
-                + "if(window.RoamHome&&typeof window.RoamHome.handleBack==='function'&&window.RoamHome.handleBack())return true;"
-                + "if(window.RoamDesktop&&typeof window.RoamDesktop.handleBack==='function'&&window.RoamDesktop.handleBack())return true;"
-                + "return false;}catch(e){return false;}})()";
-    }
-
     public static String statusPushJs(String statusJson) {
         return "(function(){var s=" + statusJson + ";window.__ROAM_STATUS__=s;"
                 + "try{window.dispatchEvent(new CustomEvent('roamstatus',{detail:s}));}catch(e){}"
                 + "})();";
     }
 
-    public static String safeAreaJs(String top, String bottom, String left, String right) {
-        return LocalWebScripts.safeAreaJs(top, bottom, left, right);
-    }
-
-    public static String instantReceiveCallJs(String payloadJson) {
-        return "(function(){try{if(window.__roamInstantReceive)window.__roamInstantReceive("
-                + MiniJson.stringify(payloadJson) + ");}catch(e){}})()";
-    }
 }

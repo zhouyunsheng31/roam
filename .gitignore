@@ -7,7 +7,6 @@ native-home/.cache/
 native-home/.verify/
 native-home/runtime/
 native-home/dist/
-instant-start/ui/dist/
 web-app-plugin/dist/
 launcher-ui/test/dist/
 node_modules/

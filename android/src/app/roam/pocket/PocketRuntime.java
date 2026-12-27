@@ -500,6 +500,15 @@ public final class PocketRuntime {
         } catch (Throwable ignored) {}
     }
 
+    static boolean wasReadyBeforeUpdate(Context context) {
+        // Read before get(): the constructor publishes a new BOOTING heartbeat.
+        File home = new File(context.getFilesDir(), "home");
+        File heartbeat = new File(home, RUNTIME_REL);
+        if (!new File(context.getFilesDir(), "rootfs/opt/node/bin/node").isFile()
+                || !java.nio.file.Files.isRegularFile(heartbeat.toPath(), java.nio.file.LinkOption.NOFOLLOW_LINKS)) return false;
+        return StatusSnapshot.hasLiveHeartbeat(readSmallText(heartbeat), System.currentTimeMillis());
+    }
+
     private static String readSmallText(File file) {
         if (file == null || !file.isFile()) return null;
         try {

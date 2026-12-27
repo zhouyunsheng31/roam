@@ -170,6 +170,19 @@ public final class StatusSnapshot {
         public StatusSnapshot build() { return new StatusSnapshot(this); }
     }
 
+    /** Only a fresh READY heartbeat permits automatic recovery after an APK update. */
+    public static boolean hasLiveHeartbeat(String json, long nowMs) {
+        if (json == null) return false;
+        try {
+            java.util.Map<String, Object> data = MiniJson.parseObject(json);
+            if (!Phase.READY.wire.equals(data.get("phase"))) return false;
+            long observed = java.time.Instant.parse(MiniJson.asString(data.get("observedAt"))).toEpochMilli();
+            return observed <= nowMs && observed > nowMs - TTL_MS;
+        } catch (RuntimeException invalid) {
+            return false;
+        }
+    }
+
     public static String iso(long epochMs) {
         if (epochMs <= 0) return null;
         SimpleDateFormat fmt = new SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.US);

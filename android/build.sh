@@ -18,7 +18,6 @@
 #   ROAM_PROOT_BIN=...         default: vendor/proot-operit2-v2.0.0-rc.3-arm64
 #   ROAM_PROOT_LOADER=...      default: vendor/proot-loader-operit2-v2.0.0-rc.3-arm64
 #   ROAM_KEEP_BUILD=1          keep .cache/apk-build for debugging
-#   ROAM_INSTANT_UI_DIR=...    instant-start/ui dist dir (default ../instant-start/ui/dist)
 #   ROAM_BUILD_CHANNEL=...     public (default) or internal; written to assets/build-meta.json
 set -euo pipefail
 
@@ -146,29 +145,6 @@ ln "$PAYLOAD_DIR/roam-linux-arm64.tar.gz" "$BUILD_ROOT/assets/payload/roam-linux
   || cp "$PAYLOAD_DIR/roam-linux-arm64.tar.gz" "$BUILD_ROOT/assets/payload/roam-linux-arm64.tar.gz"
 cp "$PAYLOAD_DIR/payload-manifest.json" "$BUILD_ROOT/assets/payload/manifest.json"
 
-# ---- bundled instant local desktop (same launcher-ui source, standalone single-file build) ----
-INSTANT_DIR="${ROAM_INSTANT_UI_DIR:-$ROOT/../instant-start/ui/dist}"
-[ -f "$INSTANT_DIR/index.html" ] || die "缺少即时桌面 index.html: $INSTANT_DIR（先构建 instant-start/ui）"
-[ -f "$INSTANT_DIR/manifest.json" ] || die "缺少即时桌面 manifest.json: $INSTANT_DIR"
-mkdir -p "$BUILD_ROOT/assets/instant"
-cp "$INSTANT_DIR/index.html" "$BUILD_ROOT/assets/instant/index.html"
-cp "$INSTANT_DIR/manifest.json" "$BUILD_ROOT/assets/instant/manifest.json"
-python3 - "$INSTANT_DIR" "$BUILD_ROOT/assets/instant/index.html" <<'PYINST'
-import hashlib, json, os, sys
-src_dir, copied = sys.argv[1:3]
-m = json.load(open(os.path.join(src_dir, "manifest.json"), encoding="utf-8"))
-raw = open(copied, "rb").read()
-sha = hashlib.sha256(raw).hexdigest()
-if m.get("entry") != "index.html": sys.exit("instant manifest entry must be index.html")
-if m.get("sha256") != sha: sys.exit("instant manifest sha256 does not match index.html")
-if m.get("bytes") != len(raw): sys.exit("instant manifest bytes does not match index.html")
-text = raw.decode("utf-8", "strict")
-if "<!--ROAM_INSTANT_BOOT_SLOT-->" not in text: sys.exit("instant index missing boot slot placeholder")
-if "__RoamInstantNative" not in text: sys.exit("instant index missing bridge name")
-off = m.get("offline") or {}
-if off.get("noExternalRequests") is not True: sys.exit("instant manifest offline.noExternalRequests must be true")
-print("instant assets OK: bytes=%d sha256=%s launcherUiTreeSha=%s" % (len(raw), sha, m.get("launcherUiTreeSha", "")))
-PYINST
 case "$BUILD_CHANNEL" in
   public|internal) ;;
   *) die "ROAM_BUILD_CHANNEL 只能是 public 或 internal: $BUILD_CHANNEL" ;;

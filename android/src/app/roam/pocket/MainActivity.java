@@ -66,16 +66,12 @@ import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
 
 /**
  * Roam Pocket main activity (0.2.1).
@@ -141,51 +137,15 @@ public class MainActivity extends Activity {
     private int interactiveProbeSeq = 0;
     private boolean resumedOnce = false;
 
-    // ---- Instant local desktop (bundled Launcher UI) + Pi handoff ----
-    private static final long INSTANT_READY_TIMEOUT_MS = LaunchRecovery.INSTANT_READY_TIMEOUT_MS;
-    private static final long PROBE_INTERVAL_MS = 150L;
-    private static final long PI_PAGE_WATCH_MS = 500L;
-    private static final long PI_RECOVERY_TICK_MS = LaunchRecovery.PI_RECOVERY_TICK_MS;
-    private InstantStateStore instantStore;
-    private PiDbSeedReader instantSeedReader;
-    private WebView instantView;
-    private boolean instantFailed = false;
-    private boolean instantReadyFlag = false;
-    private boolean handoffDoneFlag = false;
-    private boolean piHomeReportedThisRun = false;
-    private boolean piProbeRunning = false;
-    private int piProbeSeq = 0;
-    private String lastInstantStatusSent = "";
-    private StringBuilder instantSaveBuf = null;
-    private int instantSaveTotal = -1;
-    private ExecutorService instantIo;
+    private int codingProbeSeq;
     private long metricOriginUptime = 0L;
     private boolean hotResumeStart = false;
-    private final InstantHandoff handoff = new InstantHandoff();
-    private final LaunchRecovery recovery = new LaunchRecovery();
-    /** Non-null while a manual-retry notice (slow hint or real failure) owns the instant status banner. */
-    private String piRetryNoticeMessage = null;
-    private int pageWatchSeq = 0;
-    private int piRecoverySeq = 0;
-    private int instantLoadToken = 0;
-    private long piReportedVersion = 0L;
-    private boolean piCodingClickMillisSet = false;
-    private long lastSnapshotPollUptime = -1L;
-    private final Object instantWallpaperLock = new Object();
-    private String instantPinnedWallpaperDataUrl = null;
-    private boolean instantSplitBootActive = false;
-    private boolean instantSplitBootFetched = false;
-
     // ---- Startup metrics (anonymous opt-in; default unset, zero network) ----
     private static final String STARTUP_METRICS_ENDPOINT = "https://154.219.117.27:18796/v1/startup-metrics";
     private StartupMetricsClient metricsClient;
-    private boolean instantReadyMetricRecorded = false;
-    private boolean instantTimeoutMetricRecorded = false;
-    private boolean instantFailureMetricRecorded = false;
     private boolean piHomeMetricRecorded = false;
     private boolean startupMetricRecorded = false;
     private long measurePiHomeMs = -1L;
-    private long measureHandoffMs = -1L;
     private boolean codingInputPending = false;
     private boolean codingSendPending = false;
     private long codingClickAtUptime = -1L;
@@ -228,10 +188,11 @@ public class MainActivity extends Activity {
         if (hotReadyOnCreate) runtime.beginHotResume();
         hotResumeStart = hotReadyOnCreate;
         metricOriginUptime = hotReadyOnCreate ? SystemClock.uptimeMillis() : processStartUptime();
+        // Service callbacks run on this same main thread, after onCreate. Queue
+        // preflight on the runtime executor now, overlapping Chromium startup.
+        startRuntimeService();
+        if (initialStatus.phase == StatusSnapshot.Phase.BOOTING) runtime.start();
         File filesDir = getFilesDir();
-        instantSeedReader = new PiDbSeedReader(new File(filesDir, "home"));
-        instantStore = new InstantStateStore(filesDir, instantSeedReader);
-        try { instantStore.load(); } catch (Throwable ignored) {}
         buildChannelPublic = "public".equals(loadBuildChannel());
         try {
             String vn = "0.2.4";
@@ -245,21 +206,13 @@ public class MainActivity extends Activity {
                     STARTUP_METRICS_ENDPOINT, vn, vc);
             if (metricsClient.isConsentGranted()) metricsClient.flushAsync();
         } catch (Throwable ignored) {}
-        instantIo = Executors.newSingleThreadExecutor(r -> {
-            Thread t = new Thread(r, "roam-instant-io");
-            t.setDaemon(true);
-            return t;
-        });
         configureWindow();
         setContentView(buildUi());
-        ensureInstantView();
         installWindowInsets();
         applyIcon(prefs.getString(PREF_ICON, DEFAULT_ICON), false);
         runtime.addListener(runtimeListener);
         applyStatus(runtime.getStatus());
         applyCurrentSystemBars();
-        startRuntimeService();
-        startPiRecoveryLoop();
     }
 
     private String loadBuildChannel() {
@@ -276,10 +229,6 @@ public class MainActivity extends Activity {
     private Runnable metricsPromptRetry = null;
     private int metricsPromptSeq = 0;
     private boolean promptShowing = false;
-
-
-
-
     private void cancelMetricsPromptRetry() {
         if (metricsPromptRetry != null) {
             try { main.removeCallbacks(metricsPromptRetry); } catch (Throwable ignored) {}
@@ -294,8 +243,8 @@ public class MainActivity extends Activity {
         }
         if (promptShowing) {
             promptShowing = false;
-            if (instantView != null && !instantFailed) {
-                try { instantView.evaluateJavascript(InstantScripts.promptYieldOffJs(), null); } catch (Throwable ignored) {}
+            if (webView != null) {
+                try { webView.evaluateJavascript(PiScripts.promptYieldOffJs(), null); } catch (Throwable ignored) {}
             }
         }
     }
@@ -305,7 +254,7 @@ public class MainActivity extends Activity {
         removeMetricsPromptView();
     }
 
-    /** Hide and stop any scheduled re-show (handoff, local app, decision, destroy). */
+    /** Hide and stop any scheduled re-show (local app, decision, destroy). */
     private void dismissMetricsPromptAndCancel() {
         metricsPromptSeq++;
         cancelMetricsPromptRetry();
@@ -344,22 +293,21 @@ public class MainActivity extends Activity {
 
     /**
      * Public builds only: non-blocking first-run consent card shown only after
-     * the local desktop is ready, placed in an empty wallpaper band that does
+     * Pi Home is ready, placed in an empty wallpaper band that does
      * not cover app icons or the Dock. Internal builds stay unset/off; once a
      * choice was made in settings (or here) it never shows again.
      */
     private void maybeShowMetricsConsentPrompt() {
         if (!buildChannelPublic || metricsClient == null || root == null) return;
         if (metricsPromptView != null || !metricsClient.needsConsentPrompt()) return;
-        if (!instantActive() || !instantReadyFlag || handoffDoneFlag) return;
-        if (handoff.pendingKind != null || instantView == null || instantView.getVisibility() != View.VISIBLE) return;
+        if (!webShown || webView == null || localWebApp != null) return;
         if (root.getWidth() <= 0) { scheduleMetricsPromptRetry(250L); return; }
         final int seq = ++metricsPromptSeq;
         try {
-            instantView.evaluateJavascript(InstantScripts.promptRectsJs(), value -> main.post(() -> {
+            webView.evaluateJavascript(PiScripts.promptRectsJs(), value -> main.post(() -> {
                 if (seq != metricsPromptSeq) return;
                 if (!buildChannelPublic || metricsClient == null || !metricsClient.needsConsentPrompt()) return;
-                if (!instantActive() || !instantReadyFlag || handoffDoneFlag || handoff.pendingKind != null) return;
+                if (!webShown || webView == null || localWebApp != null) return;
                 Map<String, Object> m = null;
                 Object parsed = parseInnerJson(value);
                 if (parsed instanceof Map) {
@@ -492,7 +440,7 @@ public class MainActivity extends Activity {
             card.bringToFront();
             metricsPromptView = card;
             promptShowing = true;
-            try { instantView.evaluateJavascript(InstantScripts.promptYieldOnJs(), null); } catch (Throwable ignored) {}
+            try { webView.evaluateJavascript(PiScripts.promptYieldOnJs(), null); } catch (Throwable ignored) {}
         } catch (Throwable ignored) {}
     }
 
@@ -678,10 +626,6 @@ public class MainActivity extends Activity {
     private void applySafeAreaToPage() {
         String js = LocalWebScripts.safeAreaJs(
                 safeAreaTopCss, safeAreaBottomCss, safeAreaLeftCss, safeAreaRightCss);
-        WebView iv = instantView;
-        if (iv != null) {
-            try { iv.evaluateJavascript(js, null); } catch (Throwable ignored) {}
-        }
         WebView wv = webView;
         if (wv == null) return;
         try {
@@ -696,23 +640,9 @@ public class MainActivity extends Activity {
         boolean overlayVisible = (loadingLayer != null && loadingLayer.getVisibility() == View.VISIBLE)
                 || (failureLayer != null && failureLayer.getVisibility() == View.VISIBLE);
         boolean appVisible = localWebApp != null && localWebApp.isShowing();
-        boolean instantVisible = instantActive() && !handoffDoneFlag
-                && instantView != null && instantView.getVisibility() == View.VISIBLE;
         boolean statusDarkBackground;
         boolean navDarkBackground;
-        if (instantVisible) {
-            // Match the instant wallpaper brightness (only the dark preset uses light icons).
-            boolean darkWall = false;
-            try {
-                Map<String, Object> st = instantStore == null ? null : instantStore.getStateCopy();
-                Map<String, Object> wall = st == null ? null : MiniJson.asObject(st.get("wallpaper"));
-                String kind = wall == null ? null : MiniJson.asString(wall.get("kind"));
-                String id = wall == null ? null : MiniJson.asString(wall.get("id"));
-                darkWall = "preset".equals(kind) && "midnight".equals(id);
-            } catch (Throwable ignored) {}
-            statusDarkBackground = darkWall;
-            navDarkBackground = darkWall;
-        } else if (overlayVisible || appVisible) {
+        if (overlayVisible || appVisible) {
             // Loading/failure pages and the independent app frame use the light surface background.
             statusDarkBackground = false;
             navDarkBackground = false;
@@ -784,237 +714,6 @@ public class MainActivity extends Activity {
         }
     }
 
-    // ===================== Instant local desktop (bundled Launcher UI) =====================
-
-
-
-
-
-
-    private int lastInstantPageSeen = -1;
-    private int lastWatchedPiPage = -1;
-
-    private void ensureInstantView() {
-        if (instantView != null || instantFailed || root == null) return;
-        final WebView wv = new WebView(this);
-        wv.setLayoutParams(new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-        wv.setBackgroundColor(COLOR_SURFACE);
-        wv.setVisibility(View.VISIBLE);
-        wv.setOverScrollMode(View.OVER_SCROLL_NEVER);
-
-        WebSettings settings = wv.getSettings();
-        settings.setJavaScriptEnabled(true);
-        if (Build.VERSION.SDK_INT >= 29) {
-            try { settings.setForceDark(WebSettings.FORCE_DARK_OFF); } catch (Throwable ignored) {}
-        }
-        if (Build.VERSION.SDK_INT >= 33) {
-            try { settings.setAlgorithmicDarkeningAllowed(false); } catch (Throwable ignored) {}
-        }
-        settings.setDomStorageEnabled(true);
-        settings.setDatabaseEnabled(false);
-        settings.setAllowFileAccess(false);
-        settings.setAllowContentAccess(true);
-        settings.setAllowFileAccessFromFileURLs(false);
-        settings.setAllowUniversalAccessFromFileURLs(false);
-        settings.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
-        settings.setGeolocationEnabled(false);
-        settings.setSaveFormData(false);
-        settings.setSupportZoom(false);
-        settings.setBuiltInZoomControls(false);
-        settings.setDisplayZoomControls(false);
-        settings.setMediaPlaybackRequiresUserGesture(true);
-        settings.setJavaScriptCanOpenWindowsAutomatically(false);
-        settings.setSupportMultipleWindows(false);
-        settings.setCacheMode(WebSettings.LOAD_DEFAULT);
-        try {
-            CookieManager cookies = CookieManager.getInstance();
-            cookies.setAcceptThirdPartyCookies(wv, false);
-        } catch (Throwable ignored) {}
-
-        wv.setWebChromeClient(new WebChromeClient() {
-            @Override
-            public void onPermissionRequest(android.webkit.PermissionRequest request) {
-                if (request != null) request.deny();
-            }
-            @Override
-            public void onGeolocationPermissionsShowPrompt(String origin,
-                                                           android.webkit.GeolocationPermissions.Callback callback) {
-                if (callback != null) callback.invoke(origin, false, false);
-            }
-            @Override
-            public boolean onShowFileChooser(WebView view, ValueCallback<Uri[]> filePathCallback,
-                                             FileChooserParams fileChooserParams) {
-                return handleInstantFileChooser(view, filePathCallback, fileChooserParams);
-            }
-        });
-
-        wv.setWebViewClient(new WebViewClient() {
-            @Override
-            public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
-                Uri uri = request == null ? null : request.getUrl();
-                if (uri == null) return true;
-                if ("about".equalsIgnoreCase(uri.getScheme())) return false;
-                String url = uri.toString();
-                if (InstantPage.isInstantUrl(url)) return false;
-                return true; // never navigate to third-party pages or launch external intents from the local desktop
-            }
-            @Override
-            public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
-                Uri uri = request == null ? null : request.getUrl();
-                if (uri == null) return blockedResponse();
-                String url = uri.toString();
-                if (InstantPage.isInstantResource(url)) return serveInstant(url);
-                return blockedResponse();
-            }
-            @Override
-            public void onPageCommitVisible(WebView view, String url) {
-                if (view == instantView) applySafeAreaToPage();
-            }
-            @Override
-            public void onPageFinished(WebView view, String url) {
-                if (view == instantView) {
-                    applySafeAreaToPage();
-                    pushInstantStatus(runtime.getStatus());
-                }
-            }
-            @Override
-            public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
-                if (view == instantView && request != null && request.isForMainFrame()) {
-                    onInstantFailed("error");
-                }
-            }
-            @Override
-            public void onReceivedHttpError(WebView view, WebResourceRequest request, WebResourceResponse response) {
-                if (view == instantView && request != null && request.isForMainFrame()
-                        && response != null && response.getStatusCode() >= 400) {
-                    onInstantFailed("http");
-                }
-            }
-            @Override
-            public boolean onRenderProcessGone(WebView view, android.webkit.RenderProcessGoneDetail detail) {
-                if (view == instantView) {
-                    onInstantFailed("crashed");
-                    return true;
-                }
-                return false;
-            }
-        });
-
-        if (WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
-            try {
-                Set<String> origins = new HashSet<String>(Arrays.asList(InstantPage.ORIGIN));
-                WebViewCompat.addWebMessageListener(wv, InstantPage.BRIDGE_OBJECT, origins,
-                        new WebViewCompat.WebMessageListener() {
-                            @Override
-                            public void onPostMessage(WebView webView, WebMessageCompat message, Uri sourceOrigin,
-                                                      boolean isMainFrame, JavaScriptReplyProxy replyProxy) {
-                                handleInstantBridgeMessage(webView, message, sourceOrigin, isMainFrame, replyProxy);
-                            }
-                        });
-            } catch (Throwable ignored) {}
-        }
-
-        root.addView(wv);
-        instantView = wv;
-        loadingLayer.setVisibility(View.GONE);
-        failureLayer.setVisibility(View.GONE);
-        applySafeAreaToPage();
-        reloadInstantPage();
-    }
-
-    private void reloadInstantPage() {
-        WebView iv = instantView;
-        if (iv == null) return;
-        instantReadyFlag = false;
-        recovery.onInstantReload(nowUptime());
-        handoff.instantReady = false;
-        lastInstantStatusSent = "";
-        lastInstantPageSeen = -1;
-        if (instantStore != null) instantStore.resetUiBaseline();
-        final int token = ++instantLoadToken;
-        try { iv.loadUrl(InstantPage.URL); }
-        catch (Throwable t) { onInstantFailed("load"); return; }
-        main.postDelayed(() -> {
-            if (token == instantLoadToken && !instantReadyFlag && !instantFailed) onInstantReadyTimedOut();
-        }, INSTANT_READY_TIMEOUT_MS);
-    }
-
-    /**
-     * 0.2.4: the 3.5s timer is a diagnostic timeout only. The bundled desktop
-     * stays visible and operable, its WebView is never destroyed, and a late
-     * instantReady is still accepted by onInstantReady(). No data is reset.
-     */
-    private void onInstantReadyTimedOut() {
-        if (instantFailed || instantReadyFlag) return;
-        if (!recovery.onInstantTimeout(nowUptime())) return;
-        if (loadingLayer != null) loadingLayer.setVisibility(View.GONE);
-        if (failureLayer != null) failureLayer.setVisibility(View.GONE);
-        if (instantView != null && !handoffDoneFlag) instantView.setVisibility(View.VISIBLE);
-        metricsOnInstantTimeout(metricSinceOrigin());
-    }
-
-    private WebResourceResponse serveInstant(String url) {
-        if (InstantPage.isWallpaperRequest(url)) return serveInstantWallpaper();
-        String asset = InstantPage.assetPathFor(url);
-        if (asset == null) return blockedResponse();
-        try {
-            byte[] raw = readAssetBytes("instant/" + asset);
-            byte[] out;
-            if ("index.html".equals(asset)) {
-                String html = new String(raw, StandardCharsets.UTF_8);
-                String statusJson = null;
-                try { statusJson = InstantPage.statusJson(runtime.getStatus()); } catch (Throwable ignored) {}
-                String boot = "null";
-                String splitWall = null;
-                if (instantStore != null) {
-                    InstantStateStore.BootPayload bp = instantStore.buildBootPayload(statusJson);
-                    boot = bp.json;
-                    splitWall = bp.splitWallpaperDataUrl;
-                }
-                synchronized (instantWallpaperLock) {
-                    instantPinnedWallpaperDataUrl = splitWall;
-                    instantSplitBootActive = splitWall != null;
-                    instantSplitBootFetched = false;
-                }
-                html = InstantPage.injectBoot(html, boot);
-                out = html.getBytes(StandardCharsets.UTF_8);
-            } else {
-                out = raw;
-            }
-            Map<String, String> headers = new HashMap<String, String>();
-            headers.put("Cache-Control", "no-store");
-            return new WebResourceResponse(InstantPage.contentTypeFor(asset), "utf-8",
-                    200, "OK", headers, new ByteArrayInputStream(out));
-        } catch (Throwable t) {
-            return blockedResponse();
-        }
-    }
-
-    /**
-     * Split wallpaper channel (instant UI): same-origin text/plain UTF-8 raw data URL
-     * pinned to the exact boot snapshot version so the synchronous XHR in the page paints
-     * the exact original wallpaper without embedding multi-MB data in the HTML.
-     */
-    private WebResourceResponse serveInstantWallpaper() {
-        String dataUrl;
-        synchronized (instantWallpaperLock) {
-            if (!instantSplitBootActive || instantPinnedWallpaperDataUrl == null) {
-                Map<String, String> headers = new HashMap<String, String>();
-                headers.put("Cache-Control", "no-store");
-                return new WebResourceResponse("text/plain", "utf-8", 404, "Not Found", headers,
-                        new ByteArrayInputStream(new byte[0]));
-            }
-            dataUrl = instantPinnedWallpaperDataUrl;
-            instantSplitBootFetched = true;
-        }
-        Map<String, String> headers = new HashMap<String, String>();
-        headers.put("Cache-Control", "no-store");
-        byte[] body = dataUrl.getBytes(StandardCharsets.UTF_8);
-        return new WebResourceResponse("text/plain", "utf-8", 200, "OK", headers,
-                new ByteArrayInputStream(body));
-    }
-
     private byte[] readAssetBytes(String path) throws Exception {
         InputStream in = getAssets().open(path);
         try {
@@ -1028,796 +727,38 @@ public class MainActivity extends Activity {
         }
     }
 
-    private boolean handleInstantFileChooser(WebView view, ValueCallback<Uri[]> callback,
-                                             WebChromeClient.FileChooserParams params) {
-        if (fileChooserCallback != null) {
-            try { fileChooserCallback.onReceiveValue(null); } catch (Throwable ignored) {}
-            fileChooserCallback = null;
-        }
-        boolean allowed = false;
-        try {
-            if (view != null && view == instantView) {
-                String pageUrl = view.getUrl();
-                String[] accept = params == null ? null : params.getAcceptTypes();
-                boolean capture = params != null && params.isCaptureEnabled();
-                int mode = params == null ? 0 : params.getMode();
-                allowed = pageUrl != null && InstantPage.isInstantOriginString(pageUrl)
-                        && !capture && (mode == 0 || mode == 1)
-                        && FileChooserPolicy.isImageOnlyRequest(accept);
-            }
-        } catch (Throwable ignored) {}
-        if (!allowed) {
-            if (callback != null) try { callback.onReceiveValue(null); } catch (Throwable ignored) {}
-            return true;
-        }
-        fileChooserCallback = callback;
-        try {
-            Intent intent = new Intent(Intent.ACTION_GET_CONTENT);
-            intent.addCategory(Intent.CATEGORY_OPENABLE);
-            intent.setType(FileChooserPolicy.pickerMimeType(params.getAcceptTypes()));
-            intent.putExtra(Intent.EXTRA_LOCAL_ONLY, true);
-            if (params.getMode() == WebChromeClient.FileChooserParams.MODE_OPEN_MULTIPLE) {
-                intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
-            }
-            startActivityForResult(intent, REQ_FILE_CHOOSER);
-        } catch (Throwable t) {
-            fileChooserCallback = null;
-            if (callback != null) try { callback.onReceiveValue(null); } catch (Throwable ignored) {}
-            Toast.makeText(this, "无法打开图片选择器", Toast.LENGTH_SHORT).show();
-        }
-        return true;
-    }
-
-    private void handleInstantBridgeMessage(WebView view, WebMessageCompat message, Uri sourceOrigin,
-                                            boolean isMainFrame, JavaScriptReplyProxy replyProxy) {
-        try {
-            if (view != instantView || !isMainFrame || message == null || replyProxy == null) return;
-            if (message.getType() != WebMessageCompat.TYPE_STRING) return;
-            if (sourceOrigin == null || !InstantPage.isInstantOriginString(sourceOrigin.toString())) return;
-            String data = message.getData();
-            if (data == null || data.length() > 64000) return;
-            Map<String, Object> req = MiniJson.parseObject(data);
-            String id = MiniJson.asString(req.get("id"));
-            if (id == null) id = "";
-            String method = MiniJson.asString(req.get("method"));
-            if (method == null) return;
-            Map<String, Object> params = MiniJson.asObject(req.get("params"));
-            if (params == null) params = new LinkedHashMap<String, Object>();
-            final String mid = id;
-            final String mmethod = method;
-            final Map<String, Object> mparams = params;
-            final JavaScriptReplyProxy proxy = replyProxy;
-            main.post(() -> dispatchInstantBridge(mmethod, mid, mparams, proxy));
-        } catch (Throwable ignored) {
-            // Malformed instant bridge messages are ignored; never log their contents.
-        }
-    }
-
-    private void instantReply(JavaScriptReplyProxy proxy, String id, boolean ok, String error,
-                              Map<String, Object> extra) {
-        if (proxy == null) return;
-        try {
-            Map<String, Object> out = new LinkedHashMap<String, Object>();
-            out.put("id", id == null ? "" : id);
-            out.put("ok", Boolean.valueOf(ok));
-            if (!ok && error != null) out.put("error", error);
-            if (extra != null) for (Map.Entry<String, Object> e : extra.entrySet()) out.put(e.getKey(), e.getValue());
-            proxy.postMessage(MiniJson.stringify(out));
-        } catch (Throwable ignored) {}
-    }
-
-    private void dispatchInstantBridge(String method, String id, Map<String, Object> params,
-                                       JavaScriptReplyProxy proxy) {
-        try {
-            if ("instantReady".equals(method)) {
-                onInstantReady(id, params, proxy);
-            } else if ("requestOpen".equals(method)) {
-                String kind = MiniJson.asString(params.get("kind"));
-                String appId = MiniJson.asString(params.get("appId"));
-                String source = MiniJson.asString(params.get("source"));
-                if (source == null) source = "";
-                String normKind = ("programming".equals(kind) || "coding".equals(kind)
-                        || "dock".equals(source) || "pi.coding.app".equals(appId)) ? "coding" : "app";
-                onInstantRequestOpen(normKind, appId, nowUptime());
-                instantReply(proxy, id, true, null, null);
-            } else if ("promptYield".equals(method)) {
-                onPromptYield();
-                if (!id.isEmpty()) instantReply(proxy, id, true, null, null);
-            } else if ("cancelOpen".equals(method)) {
-                onInstantCancelOpen();
-                instantReply(proxy, id, true, null, null);
-            } else if ("retryPi".equals(method)) {
-                onInstantRetryPi();
-                instantReply(proxy, id, true, null, null);
-            } else if ("copyDiagnostic".equals(method)) {
-                copyDiagnosticReport();
-                instantReply(proxy, id, true, null, null);
-            } else if ("setIcon".equals(method)) {
-                String name = MiniJson.asString(params.get("name"));
-                if ("roam".equals(name) || "orange".equals(name) || "blue".equals(name)) {
-                    applyIcon(name, true);
-                    instantReply(proxy, id, true, null, null);
-                } else {
-                    instantReply(proxy, id, false, "invalid-icon", null);
-                }
-            } else if ("pageChanged".equals(method)) {
-                int p = MiniJson.intOf(params.get("page"), -1);
-                if (p >= 0) {
-                    p = Math.max(0, Math.min(11, p));
-                    handoff.instantPage = p;
-                    final int fp = p;
-                    if (instantIo != null) instantIo.execute(() -> instantStore.setPage(fp));
-                }
-                instantReply(proxy, id, true, null, null);
-            } else if ("getStatus".equals(method)) {
-                Map<String, Object> extra = new LinkedHashMap<String, Object>();
-                extra.put("status", InstantPage.statusMap(runtime.getStatus()));
-                instantReply(proxy, id, true, null, extra);
-            } else if ("saveStart".equals(method)) {
-                int total = MiniJson.intOf(params.get("totalChars"), -1);
-                if (total < 0 || total > InstantStateStore.MAX_SNAPSHOT_CHARS) {
-                    instantSaveBuf = null;
-                    instantSaveTotal = -1;
-                    instantReply(proxy, id, false, "invalid-size", null);
-                } else {
-                    instantSaveBuf = new StringBuilder(Math.min(total, 65536));
-                    instantSaveTotal = total;
-                    instantReply(proxy, id, true, null, null);
-                }
-            } else if ("saveChunk".equals(method)) {
-                int offset = MiniJson.intOf(params.get("offset"), -1);
-                String data = MiniJson.asString(params.get("data"));
-                if (instantSaveBuf == null || data == null || offset != instantSaveBuf.length()
-                        || data.length() > 30000
-                        || instantSaveBuf.length() + data.length() > InstantStateStore.MAX_SNAPSHOT_CHARS) {
-                    instantSaveBuf = null;
-                    instantSaveTotal = -1;
-                    instantReply(proxy, id, false, "invalid-chunk", null);
-                } else {
-                    instantSaveBuf.append(data);
-                    if (!id.isEmpty()) instantReply(proxy, id, true, null, null);
-                }
-            } else if ("saveCommit".equals(method)) {
-                int total = MiniJson.intOf(params.get("totalChars"), -1);
-                if (instantSaveBuf == null || total != instantSaveTotal || instantSaveBuf.length() != total) {
-                    instantSaveBuf = null;
-                    instantSaveTotal = -1;
-                    instantReply(proxy, id, false, "incomplete-snapshot", null);
-                } else {
-                    final String json = instantSaveBuf.toString();
-                    instantSaveBuf = null;
-                    instantSaveTotal = -1;
-                    final JavaScriptReplyProxy replyProxy = proxy;
-                    final String replyId = id;
-                    final boolean protectUnfetchedSplit;
-                    synchronized (instantWallpaperLock) {
-                        protectUnfetchedSplit = instantSplitBootActive && !instantSplitBootFetched;
-                    }
-                    if (instantIo == null) {
-                        instantReply(replyProxy, replyId, false, "no-io", null);
-                    } else {
-                        instantIo.execute(() -> {
-                            InstantStateStore.SaveResult r;
-                            try {
-                                r = instantStore.saveSnapshot(json, protectUnfetchedSplit);
-                            } catch (Throwable t) {
-                                r = new InstantStateStore.SaveResult(false, "io-error", 0, false);
-                            }
-                            final InstantStateStore.SaveResult fr = r;
-                            main.post(() -> {
-                                if (!fr.ok) {
-                                    instantReply(replyProxy, replyId, false, fr.error, null);
-                                    return;
-                                }
-                                Map<String, Object> extra = new LinkedHashMap<String, Object>();
-                                extra.put("seq", (long) fr.seq);
-                                extra.put("changed", Boolean.valueOf(fr.changed));
-                                instantReply(replyProxy, replyId, true, null, extra);
-                                if (fr.changed) evaluateHandoff(nowUptime());
-                            });
-                        });
-                    }
-                }
-            } else {
-                instantReply(proxy, id, false, "unknown-method", null);
-            }
-        } catch (Throwable ignored) {
-            instantReply(proxy, id, false, "error", null);
-        }
-    }
-
-    private void onInstantReady(String id, Map<String, Object> params, JavaScriptReplyProxy proxy) {
-        if (instantFailed) {
-            instantReply(proxy, id, false, "failed", null);
-            return;
-        }
-        if (!instantReadyFlag) {
-            // Late instantReady after the 3.5s diagnostic timer is still valid:
-            // recover normally without reloading/resetting the desktop state.
-            recovery.onInstantReady(nowUptime());
-            instantReadyFlag = true;
-            long ms = metricSinceOrigin();
-            handoff.onInstantReady(instantStore == null ? 0 : instantStore.getPage());
-            runtime.noteInstantReady(ms);
-            metricsOnInstantReady(ms);
-            applyCurrentSystemBars();
-            maybeShowMetricsConsentPrompt();
-            startProbeLoop();
-            evaluateHandoff(nowUptime());
-        }
-        instantReply(proxy, id, true, null, null);
-        pushInstantStatus(runtime.getStatus());
-    }
-
-    private void onInstantRetryPi() {
-        pushInstantEvent(InstantPage.simpleEventJson("retrying"));
-        clearPiRetryNotice();
-        StatusSnapshot s = runtime.getStatus();
-        if (s != null && s.phase == StatusSnapshot.Phase.READY && s.port > 0) {
-            // Runtime is healthy: recover the stuck Pi page without stopping PRoot/Node
-            // or touching files/home. If Pi had taken over, reveal the local desktop first.
-            if (handoffDoneFlag) fallBackToInstant(s);
-            recovery.resetPiForManualRetry(nowUptime());
-            pageFailed = false;
-            lastWebError = null;
-            reloadPiPageForRecovery(s, false);
-        } else {
-            runtime.restart();
-        }
-    }
-
-    private void onInstantRequestOpen(String kind, String appId, long clickAtUptime) {
-        if (instantFailed) return;
-        String a = appId == null ? "" : appId.trim();
-        if ("app".equals(kind)) {
-            if (a.isEmpty() || "pi.home.app".equals(a) || "roam.desktop.app".equals(a)) return;
-        } else {
-            kind = "coding";
-            a = "pi.coding.app";
-        }
-        if (metricsPromptView != null) { hideMetricsPrompt(); cancelMetricsPromptRetry(); }
-        handoff.requestOpen(kind, a, clickAtUptime);
-        if ("coding".equals(kind)) metricsOnCodingClick(clickAtUptime);
-        if (handoffDoneFlag) {
-            String[] action = handoff.takePendingAction();
-            if (action != null) executePiAction(action[0], action[1], nowUptime());
-        } else {
-            if (!piProbeRunning) startProbeLoop();
-            if (instantReadyFlag) evaluateHandoff(nowUptime());
-        }
-    }
-
-    private void onInstantCancelOpen() {
-        if ("coding".equals(handoff.pendingKind) && handoff.codingWaiting && handoff.codingClickAtUptime >= 0) {
-            long waited = Math.max(0L, nowUptime() - handoff.codingClickAtUptime);
-            if (!handoff.codingInputRecorded) metricsOnCodingAbandon(false, "stopped", waited);
-            if (!handoff.codingSendRecorded) metricsOnCodingAbandon(true, "stopped", waited);
-        }
-        handoff.cancelPending();
-    }
-
     private void onPiCodingClickFromBridge() {
-        if (!handoffDoneFlag) return;
-        long now = nowUptime();
-        handoff.requestOpen("coding", "pi.coding.app", now);
-        handoff.pendingKind = null;
-        handoff.pendingAppId = null;
-        handoff.pendingClickAtUptime = -1L;
-        metricsOnCodingClick(now);
-        if (!piProbeRunning) startProbeLoop();
+        metricsOnCodingClick(nowUptime());
+        probeCoding(++codingProbeSeq);
     }
 
-    private void clearPiRetryNotice() {
-        piRetryNoticeMessage = null;
-    }
-
-    private static String instantRetryNoticeJson(String message) {
-        Map<String, Object> st = new LinkedHashMap<String, Object>();
-        st.put("phase", "error");
-        st.put("piReady", Boolean.FALSE);
-        st.put("failed", Boolean.TRUE);
-        st.put("extractPercent", 0L);
-        st.put("message", message == null || message.isEmpty() ? "Roam 页面没能打开" : message);
-        Map<String, Object> ev = new LinkedHashMap<String, Object>();
-        ev.put("event", "status");
-        ev.put("status", st);
-        return MiniJson.stringify(ev);
-    }
-
-    private void pushInstantStatus(StatusSnapshot s) {
-        if (instantView == null || instantFailed || handoffDoneFlag) return;
-        if (piRetryNoticeMessage != null && s != null
-                && s.phase == StatusSnapshot.Phase.READY) {
-            // A slow-page retry hint or real Pi failure notice must stay visible:
-            // ordinary runtime READY status updates must not clear the retry banner.
-            String notice = instantRetryNoticeJson(piRetryNoticeMessage);
-            if (notice.equals(lastInstantStatusSent)) return;
-            lastInstantStatusSent = notice;
-            pushInstantEvent(notice);
+    // Observe the actual editor for metrics only. Never gate navigation on a probe.
+    private void probeCoding(int seq) {
+        WebView view = webView;
+        if (seq != codingProbeSeq || view == null || !webShown) return;
+        if (nowUptime() - codingClickAtUptime >= 30000L) {
+            abortCodingMetrics("timeout");
             return;
         }
-        String ev = InstantPage.statusEventJson(s);
-        if (ev.equals(lastInstantStatusSent)) return;
-        lastInstantStatusSent = ev;
-        pushInstantEvent(ev);
-    }
-
-    private void pushInstantErrorEvent(String message) {
-        String msg = message == null || message.isEmpty() ? "Roam 页面没能打开" : message;
-        piRetryNoticeMessage = msg;
-        String json = instantRetryNoticeJson(msg);
-        if (json.equals(lastInstantStatusSent)) return;
-        lastInstantStatusSent = json;
-        pushInstantEvent(json);
-    }
-
-    private void pushInstantEvent(String json) {
-        WebView iv = instantView;
-        if (iv == null || instantFailed) return;
-        try {
-            iv.evaluateJavascript(InstantScripts.instantReceiveCallJs(json), null);
-        } catch (Throwable ignored) {}
-    }
-
-    // ---- Pi probe / handoff loop ----
-
-    private void startProbeLoop() {
-        if (piProbeRunning || instantFailed || handoffDoneFlag && handoff.codingProbeDone()) return;
-        piProbeRunning = true;
-        final int seq = ++piProbeSeq;
-        main.post(() -> probeTick(seq));
-    }
-
-    private void stopProbeLoop() {
-        piProbeSeq++;
-        piProbeRunning = false;
-    }
-
-    private void scheduleNextProbe(final int seq) {
-        if (seq != piProbeSeq) return;
-        main.postDelayed(() -> probeTick(seq), PROBE_INTERVAL_MS);
-    }
-
-    private void pollPiSnapshotIfPending(long now) {
-        if (handoffDoneFlag || instantStore == null || instantIo == null) return;
-        if (!webPageReady || !instantStore.isPending()) return;
-        if (lastSnapshotPollUptime >= 0 && now - lastSnapshotPollUptime < 350L) return;
-        lastSnapshotPollUptime = now;
-        try {
-            if (!instantStore.snapshotChangedOnDisk()) return;
-            instantIo.execute(() -> {
-                boolean changed = false;
-                try { changed = instantStore.reloadFromPiSnapshot(); } catch (Throwable ignored) {}
-                if (changed) main.post(() -> { /* next probe re-evaluates with Pi-merged state */ });
-            });
-        } catch (Throwable ignored) {}
-    }
-
-    private void probeTick(final int seq) {
-        if (seq != piProbeSeq) return;
-        if (instantFailed) { piProbeRunning = false; return; }
-        if (handoffDoneFlag && handoff.codingProbeDone()) { piProbeRunning = false; return; }
-        pollPiSnapshotIfPending(nowUptime());
-        final WebView pi = webView;
-        if (pi == null || !webPageReady) {
-            scheduleNextProbe(seq);
-            return;
-        }
-        try {
-            pi.evaluateJavascript(InstantScripts.piProbeJs(), value -> main.post(() -> {
-                if (seq != piProbeSeq) return;
-                long now = nowUptime();
-                Object parsed = parseInnerJson(value);
-                if (parsed instanceof Map) handlePiProbeMap(parsed, now);
-                if (handoffDoneFlag) {
-                    if (!handoff.codingProbeDone()) scheduleNextProbe(seq);
-                    else piProbeRunning = false;
-                    return;
+        view.evaluateJavascript(PiScripts.piProbeJs(), value -> main.post(() -> {
+            if (seq != codingProbeSeq || view != webView) return;
+            Object parsed = parseInnerJson(value);
+            long elapsed = Math.max(0, nowUptime() - codingClickAtUptime);
+            if (parsed instanceof Map) {
+                Map<String, Object> m = MiniJson.asObject(parsed);
+                if (codingInputPending && MiniJson.boolOf(m.get("inp"), false)) {
+                    runtime.noteCodingInput(elapsed);
+                    metricsOnCodingInput(elapsed, elapsed);
                 }
-                final WebView iv = instantView;
-                if (!instantReadyFlag || iv == null) {
-                    scheduleNextProbe(seq);
-                    return;
-                }
-                try {
-                    iv.evaluateJavascript(InstantScripts.instantProbeJs(), v2 -> main.post(() -> {
-                        if (seq != piProbeSeq) return;
-                        Object p2 = parseInnerJson(v2);
-                        if (p2 instanceof Map) {
-                            Map<?, ?> m2 = (Map<?, ?>) p2;
-                            boolean r = MiniJson.boolOf(m2.get("r"), true);
-                            boolean idle = MiniJson.boolOf(m2.get("idle"), true);
-                            boolean hd = MiniJson.boolOf(m2.get("hd"), false);
-                            int pg = Math.max(0, MiniJson.intOf(m2.get("page"), 0));
-                            handoff.onInstantProbe(r, idle && !hd, pg);
-                            if (r && pg != lastInstantPageSeen) {
-                                lastInstantPageSeen = pg;
-                                final int fp = pg;
-                                if (instantIo != null) instantIo.execute(() -> instantStore.setPage(fp));
-                            }
-                        }
-                        evaluateHandoff(nowUptime());
-                        if (handoffDoneFlag && !handoff.codingWaiting) {
-                            // handoff happened without coding action; stop after evaluating
-                            if (seq == piProbeSeq) {
-                                stopProbeLoop();
-                            }
-                            return;
-                        }
-                        scheduleNextProbe(seq);
-                    }));
-                } catch (Throwable t) {
-                    scheduleNextProbe(seq);
-                }
-            }));
-        } catch (Throwable t) {
-            scheduleNextProbe(seq);
-        }
-    }
-
-    @SuppressWarnings("unchecked")
-    private void handlePiProbeMap(Object parsed, long now) {
-        Map<String, Object> m = (Map<String, Object>) parsed;
-        boolean d = MiniJson.boolOf(m.get("d"), false);
-        boolean p = MiniJson.boolOf(m.get("p"), false);
-        String hash = strOf(m.get("h"));
-        int pg = Math.max(0, MiniJson.intOf(m.get("pg"), 0));
-        String v = strOf(m.get("v"));
-        if (!v.isEmpty()) {
-            try { piReportedVersion = Long.parseLong(v.trim()); } catch (NumberFormatException ignored) {}
-        }
-        String fp = instantStore == null ? null : instantStore.currentFingerprint();
-        boolean homeObserved = d && p;
-        recovery.onPiHomeObserved(now, homeObserved);
-        if (homeObserved && piRetryNoticeMessage != null && !handoffDoneFlag) {
-            clearPiRetryNotice();
-            pushInstantStatus(runtime.getStatus());
-        }
-        boolean firstReady = handoff.observePi(now, d, p, hash, pg, fp);
-        if (firstReady && !piHomeReportedThisRun) {
-            piHomeReportedThisRun = true;
-            long piHomeMs = metricSinceOrigin();
-            runtime.noteDesktopInteractive();
-            runtime.notePiHomeReady(piHomeMs);
-            metricsOnPiHomeReady(piHomeMs);
-        }
-        if (handoff.codingWaiting) {
-            if (MiniJson.boolOf(m.get("inp"), false)) {
-                long ms = handoff.recordCodingInput(now);
-                if (ms >= 0) {
-                    runtime.noteCodingInput(ms);
-                    metricsOnCodingInput(ms, Math.max(0L, now - handoff.codingClickAtUptime));
+                if (codingSendPending && MiniJson.boolOf(m.get("send"), false)) {
+                    runtime.noteCodingSend(elapsed);
+                    metricsOnCodingSend(elapsed);
                 }
             }
-            if (MiniJson.boolOf(m.get("send"), false)) {
-                long ms = handoff.recordCodingSend(now);
-                if (ms >= 0) {
-                    runtime.noteCodingSend(ms);
-                    metricsOnCodingSend(ms);
-                }
+            if (codingInputPending || codingSendPending) {
+                main.postDelayed(() -> probeCoding(seq), 150L);
             }
-        }
-    }
-
-    private void evaluateHandoff(long now) {
-        if (instantFailed || handoffDoneFlag || !instantReadyFlag) return;
-        String fp = instantStore == null ? null : instantStore.currentFingerprint();
-        boolean pendingLocal = instantStore != null && instantStore.isPending();
-        if (pendingLocal && fp != null && !fp.equals(handoff.piStateHash)) {
-            // Pi may have merged our changed fields with other (agent/remote) fields; wait for the
-            // snapshot appliedSeq ack and adopt it so the handoff fingerprint can match. Safety timeout 3s.
-            boolean timedOut = handoff.piFirstReadyAtUptime >= 0
-                    && now - handoff.piFirstReadyAtUptime >= 3000L;
-            if (!timedOut) return;
-        }
-        if (!handoff.piHomeReady(fp, now)) return;
-        if (handoff.needsPageAlign(now, fp)) {
-            handoff.markPageAlign(now);
-            sendPiAlignPage(handoff.instantPage);
-        }
-        if (!handoff.pageAligned(now)) return;
-        if (handoff.pendingKind != null) {
-            doHandoff(true, now);
-        } else if (handoff.instantIdle && handoff.shouldHandoff(now, fp)) {
-            doHandoff(false, now);
-        }
-    }
-
-    private void sendPiAlignPage(int targetPage) {
-        WebView wv = webView;
-        if (wv == null) return;
-        try {
-            wv.evaluateJavascript(InstantScripts.alignPageJs(targetPage), null);
-        } catch (Throwable ignored) {}
-    }
-
-    private void doHandoff(boolean withAction, long now) {
-        if (handoffDoneFlag || instantFailed) return;
-        clearPiRetryNotice();
-        dismissMetricsPromptAndCancel();
-        String[] action = withAction ? handoff.takePendingAction() : null;
-        handoffDoneFlag = true;
-        handoff.markHandoffDone();
-        runtime.noteHandoff(metricSinceOrigin());
-        metricsOnHandoff(metricSinceOrigin());
-        Map<String, Object> ev = new LinkedHashMap<String, Object>();
-        ev.put("event", "handoff");
-        ev.put("ok", Boolean.TRUE);
-        ev.put("version", Long.valueOf(piReportedVersion));
-        pushInstantEvent(MiniJson.stringify(ev));
-        if (instantView != null) instantView.setVisibility(View.INVISIBLE);
-        if (webView != null) webView.setVisibility(View.VISIBLE);
-        webShown = true;
-        loadingLayer.setVisibility(View.GONE);
-        failureLayer.setVisibility(View.GONE);
-        lastWatchedPiPage = -1;
-        applyCurrentSystemBars();
-        if (webView != null) {
-            pushStatusToWeb();
-            injectHelperAndPush();
-        }
-        if (withAction && action != null) executePiAction(action[0], action[1], now);
-        startPiPageWatch();
-        if (!handoff.codingWaiting) {
-            stopProbeLoop();
-        } else if (!piProbeRunning) {
-            startProbeLoop();
-        }
-    }
-
-    private void executePiAction(String kind, String appId, long now) {
-        final WebView wv = webView;
-        if (wv == null) return;
-        if ("coding".equals(kind)) {
-            try {
-                wv.evaluateJavascript(InstantScripts.dockClickJs(), value -> main.post(() -> {
-                    if (!jsStringEquals(value, "ok")) fallbackOpenOnPi("pi.coding.app");
-                }));
-            } catch (Throwable t) {
-                fallbackOpenOnPi("pi.coding.app");
-            }
-        } else {
-            String id = appId == null ? "" : appId;
-            try {
-                wv.evaluateJavascript(InstantScripts.appClickJs(id),
-                        value -> main.post(() -> {
-                            if (!jsStringEquals(value, "ok")) fallbackOpenOnPi(id);
-                        }));
-            } catch (Throwable t) {
-                fallbackOpenOnPi(id);
-            }
-        }
-    }
-
-    private void fallbackOpenOnPi(String appId) {
-        WebView wv = webView;
-        if (wv == null) return;
-        try {
-            if ("pi.coding.app".equals(appId)) {
-                wv.evaluateJavascript(InstantScripts.codingFallbackJs(), null);
-            } else {
-                wv.evaluateJavascript(InstantScripts.appFallbackJs(appId), null);
-            }
-        } catch (Throwable ignored) {}
-    }
-
-    // ---- Pi page watch (page persistence after takeover) ----
-
-    private void startPiPageWatch() {
-        final int seq = ++pageWatchSeq;
-        main.postDelayed(() -> piPageWatchTick(seq), PI_PAGE_WATCH_MS);
-    }
-
-    private void stopPiPageWatch() {
-        pageWatchSeq++;
-    }
-
-    private void piPageWatchTick(final int seq) {
-        if (seq != pageWatchSeq) return;
-        final WebView wv = webView;
-        if (!handoffDoneFlag || wv == null || !webShown) return;
-        try {
-            wv.evaluateJavascript(InstantScripts.readPageJs(), value -> main.post(() -> {
-                if (seq != pageWatchSeq) return;
-                String s = jsStringValue(value);
-                if (s != null && !s.trim().isEmpty()) {
-                    try {
-                        int p = Integer.parseInt(s.trim());
-                        if (p >= 0 && p != lastWatchedPiPage) {
-                            lastWatchedPiPage = p;
-                            final int fp = Math.max(0, Math.min(11, p));
-                            if (instantIo != null) instantIo.execute(() -> instantStore.setPage(fp));
-                        }
-                    } catch (NumberFormatException ignored) {}
-                }
-                if (seq == pageWatchSeq && handoffDoneFlag && webShown) {
-                    main.postDelayed(() -> piPageWatchTick(seq), PI_PAGE_WATCH_MS);
-                }
-            }));
-        } catch (Throwable t) {
-            if (seq == pageWatchSeq && handoffDoneFlag && webShown) {
-                main.postDelayed(() -> piPageWatchTick(seq), PI_PAGE_WATCH_MS);
-            }
-        }
-    }
-
-    private void syncPiPageNow() {
-        final WebView wv = webView;
-        if (!handoffDoneFlag || wv == null || !webShown) return;
-        try {
-            wv.evaluateJavascript(InstantScripts.readPageJs(), value -> {
-                String s = jsStringValue(value);
-                if (s == null || s.trim().isEmpty()) return;
-                final int p;
-                try { p = Math.max(0, Math.min(11, Integer.parseInt(s.trim()))); }
-                catch (NumberFormatException e) { return; }
-                main.post(() -> {
-                    lastWatchedPiPage = p;
-                    if (instantIo != null) instantIo.execute(() -> instantStore.setPage(p));
-                });
-            });
-        } catch (Throwable ignored) {}
-    }
-
-    // ---- Pi page recovery watchdog (0.2.4) ----
-
-    private void startPiRecoveryLoop() {
-        stopPiRecoveryLoop();
-        final int seq = ++piRecoverySeq;
-        main.postDelayed(() -> piRecoveryTick(seq), PI_RECOVERY_TICK_MS);
-    }
-
-    private void stopPiRecoveryLoop() {
-        piRecoverySeq++;
-    }
-
-    private void piRecoveryTick(final int seq) {
-        if (seq != piRecoverySeq) return;
-        try {
-            StatusSnapshot s = runtime.getStatus();
-            if (s != null && s.phase == StatusSnapshot.Phase.READY && instantActive()) {
-                long now = nowUptime();
-                boolean homeObserved = handoff.piDesktopReady && handoff.piLauncherReady;
-                LaunchRecovery.Decision decision = recovery.evaluatePi(now, true, true,
-                        handoffDoneFlag, webView != null, webLoaded, webPageReady,
-                        pageFailed, homeObserved);
-                applyPiRecoveryAction(decision.action, s, now);
-            }
-        } catch (Throwable ignored) {}
-        if (seq == piRecoverySeq) {
-            main.postDelayed(() -> piRecoveryTick(seq), PI_RECOVERY_TICK_MS);
-        }
-    }
-
-    private void applyPiRecoveryAction(LaunchRecovery.Action action, StatusSnapshot s, long now) {
-        if (action == null || action == LaunchRecovery.Action.NONE) return;
-        if (action == LaunchRecovery.Action.FALLBACK_TO_INSTANT) {
-            if (handoffDoneFlag) {
-                fallBackToInstant(s);
-            } else if (instantView != null) {
-                if (loadingLayer != null) loadingLayer.setVisibility(View.GONE);
-                if (failureLayer != null) failureLayer.setVisibility(View.GONE);
-                instantView.setVisibility(View.VISIBLE);
-            }
-            return;
-        }
-        if (!instantActive()) return;
-        if (action == LaunchRecovery.Action.REPORT_PI_FAILURE) {
-            if (handoffDoneFlag) {
-                fallBackToInstant(s);
-            } else if (instantView != null) {
-                if (loadingLayer != null) loadingLayer.setVisibility(View.GONE);
-                if (failureLayer != null) failureLayer.setVisibility(View.GONE);
-                instantView.setVisibility(View.VISIBLE);
-            }
-            String msg = lastWebError == null || lastWebError.isEmpty()
-                    ? "Roam 页面没能打开，可重试" : lastWebError;
-            pushInstantErrorEvent(msg);
-            return;
-        }
-        if (action == LaunchRecovery.Action.SHOW_RETRY_HINT) {
-            if (handoffDoneFlag) return;
-            if (instantView != null) {
-                if (loadingLayer != null) loadingLayer.setVisibility(View.GONE);
-                if (failureLayer != null) failureLayer.setVisibility(View.GONE);
-                instantView.setVisibility(View.VISIBLE);
-            }
-            // Slow but not failed: keep the usable desktop and late-readiness path;
-            // only offer manual retry without touching recovery budgets/failure state.
-            String msg = webPageReady
-                    ? "Roam 桌面仍在准备，可手动重试"
-                    : "Roam 页面仍在加载，可手动重试";
-            pushInstantErrorEvent(msg);
-            return;
-        }
-        if (handoffDoneFlag) {
-            fallBackToInstant(s);
-            return;
-        }
-        reloadPiPageForRecovery(s, action == LaunchRecovery.Action.RECREATE_AND_RELOAD);
-    }
-
-    private void reloadPiPageForRecovery(StatusSnapshot s, boolean recreate) {
-        if (s == null || s.phase != StatusSnapshot.Phase.READY || s.port <= 0) return;
-        if (recreate && webView != null) {
-            try {
-                root.removeView(webView);
-                webView.destroy();
-            } catch (Throwable ignored) {}
-            webView = null;
-            webViewPort = 0;
-        }
-        ensureWebView(s.port);
-        if (webView == null) return;
-        clearPiRetryNotice();
-        pageFailed = false;
-        lastWebError = null;
-        handoff.resetPi();
-        if (instantActive() && !handoffDoneFlag && webView != null) {
-            // Keep the Pi page rendering underneath the opaque local desktop.
-            webView.setVisibility(View.VISIBLE);
-        }
-        loadPiRoamPage();
-        if (instantActive() && !handoffDoneFlag) pushInstantStatus(s);
-    }
-
-    // ---- failure / fallback ----
-
-    private void fallBackToInstant(StatusSnapshot s) {
-        if (instantFailed || instantView == null) {
-            applyLegacyStatus(s);
-            return;
-        }
-        clearPiRetryNotice();
-        handoffDoneFlag = false;
-        webShown = false;
-        handoff.handoffDone = false;
-        handoff.resetPi();
-        handoff.cancelPending();
-        piHomeReportedThisRun = false;
-        stopProbeLoop();
-        stopPiPageWatch();
-        webLoaded = false;
-        webPageReady = false;
-        if (webView != null) webView.setVisibility(View.GONE);
-        loadingLayer.setVisibility(View.GONE);
-        failureLayer.setVisibility(View.GONE);
-        instantView.setVisibility(View.VISIBLE);
-        applyCurrentSystemBars();
-        pushInstantStatus(s);
-        scheduleMetricsPromptRetry(900L);
-        if (instantIo != null) {
-            instantIo.execute(() -> {
-                boolean changed = false;
-                try { changed = instantStore.reloadFromPiSnapshot(); } catch (Throwable ignored) {}
-                if (changed) {
-                    main.post(() -> {
-                        if (!handoffDoneFlag && !instantFailed && instantView != null) reloadInstantPage();
-                    });
-                }
-            });
-        }
-    }
-
-    private void onInstantFailed(String reason) {
-        if (instantFailed) return;
-        clearPiRetryNotice();
-        recovery.onInstantHardFailure();
-        instantFailed = true;
-        instantReadyFlag = false;
-        handoffDoneFlag = false;
-        handoff.resetAll();
-        stopProbeLoop();
-        stopPiPageWatch();
-        metricsOnInstantFailed(metricSinceOrigin(), "timeout".equals(reason) ? "timeout" : "failed");
-        if (instantView != null) {
-            try { root.removeView(instantView); instantView.destroy(); } catch (Throwable ignored) {}
-            instantView = null;
-        }
-        webLoaded = false;
-        webPageReady = false;
-        webShown = false;
-        applyLegacyStatus(runtime.getStatus());
+        }));
     }
 
     // ---- parse helpers ----
@@ -1834,27 +775,6 @@ public class MainActivity extends Activity {
             if (outer instanceof Map) return outer;
         } catch (Throwable ignored) {}
         return null;
-    }
-
-    private static String jsStringValue(String raw) {
-        if (raw == null) return null;
-        try {
-            Object v = MiniJson.parse(raw);
-            if (v instanceof String) return (String) v;
-            if (v == null) return null;
-            return String.valueOf(v);
-        } catch (Throwable ignored) {
-            return null;
-        }
-    }
-
-    private static boolean jsStringEquals(String raw, String expected) {
-        String s = jsStringValue(raw);
-        return expected.equals(s);
-    }
-
-    private static String strOf(Object v) {
-        return v instanceof String ? (String) v : "";
     }
 
     // ---- startup metrics (anonymous, opt-in via consent; default unset = zero network) ----
@@ -1885,54 +805,18 @@ public class MainActivity extends Activity {
         return st;
     }
 
-    private void metricsOnInstantReady(long ms) {
-        if (metricsClient == null || instantReadyMetricRecorded) return;
-        instantReadyMetricRecorded = true;
-        StartupMetricsClient.Stages st = new StartupMetricsClient.Stages();
-        st.instantMs = ms;
-        st.waitedMs = ms;
-        try { metricsClient.recordEventAsync(StartupMetricsClient.METRIC_INSTANT, metricKind(), "ok", st); }
-        catch (Throwable ignored) {}
-    }
-
-    private void metricsOnInstantTimeout(long waitedMs) {
-        if (metricsClient == null || instantTimeoutMetricRecorded) return;
-        instantTimeoutMetricRecorded = true;
-        StartupMetricsClient.Stages st = new StartupMetricsClient.Stages();
-        st.waitedMs = Math.max(0L, waitedMs);
-        try {
-            metricsClient.recordEventNow(StartupMetricsClient.METRIC_INSTANT, metricKind(), "timeout", st);
-        } catch (Throwable ignored) {}
-    }
-
-    private void metricsOnInstantFailed(long waitedMs, String result) {
-        if (metricsClient == null || instantFailureMetricRecorded) return;
-        instantFailureMetricRecorded = true;
-        StartupMetricsClient.Stages st = new StartupMetricsClient.Stages();
-        st.waitedMs = Math.max(0L, waitedMs);
-        try {
-            metricsClient.recordEventNow(StartupMetricsClient.METRIC_INSTANT, metricKind(),
-                    "timeout".equals(result) ? "timeout" : "failed", st);
-        } catch (Throwable ignored) {}
-    }
-
     private void metricsOnPiHomeReady(long piHomeMs) {
         measurePiHomeMs = piHomeMs;
         recordLegacyStartupMetric("interactive");
     }
 
-    private void metricsOnHandoff(long handoffMs) {
-        measureHandoffMs = handoffMs;
-        recordPiHomeOkMetric(handoffMs);
-    }
-
-    private void recordPiHomeOkMetric(long handoffMsOrNeg) {
+    private void recordPiHomeOkMetric() {
         if (metricsClient == null || piHomeMetricRecorded || measurePiHomeMs < 0) return;
         piHomeMetricRecorded = true;
         StartupMetricsClient.Stages st = baseMetricStages();
         st.piHomeMs = measurePiHomeMs;
-        st.handoffMs = handoffMsOrNeg;
-        st.waitedMs = Math.max(measurePiHomeMs, handoffMsOrNeg >= 0 ? handoffMsOrNeg : measurePiHomeMs);
+        st.handoffMs = -1L;
+        st.waitedMs = measurePiHomeMs;
         try { metricsClient.recordEventAsync(StartupMetricsClient.METRIC_PI_HOME, metricKind(), "ok", st); }
         catch (Throwable ignored) {}
     }
@@ -2001,11 +885,6 @@ public class MainActivity extends Activity {
         catch (Throwable ignored) {}
     }
 
-    private void metricsOnCodingAbandon(boolean send, String result, long waitedMs) {
-        if (send) { if (codingSendPending) recordCodingEventNow(true, result, waitedMs); }
-        else if (codingInputPending) recordCodingEventNow(false, result, waitedMs);
-    }
-
     private void recordCodingEventNow(boolean send, String result, long waitedMs) {
         if (metricsClient == null) return;
         if (send) codingSendPending = false; else codingInputPending = false;
@@ -2030,8 +909,7 @@ public class MainActivity extends Activity {
         try {
             long waited = metricSinceOrigin();
             if (!piHomeMetricRecorded && measurePiHomeMs >= 0) {
-                // Pi real Home was ready (goal achieved) but the shell had not swapped yet.
-                recordPiHomeOkMetric(-1L);
+                recordPiHomeOkMetric();
             } else if (!piHomeMetricRecorded) {
                 piHomeMetricRecorded = true;
                 StartupMetricsClient.Stages st = baseMetricStages();
@@ -2314,97 +1192,9 @@ public class MainActivity extends Activity {
         applyCurrentSystemBars();
     }
 
-    private boolean instantActive() {
-        return !instantFailed && instantView != null;
-    }
-
     private void applyStatus(StatusSnapshot s) {
         if (s == null) return;
-        boolean newStart = s.phase == StatusSnapshot.Phase.READY
-                && s.startedAtMs != loadedForStart;
-        if (s.phase != StatusSnapshot.Phase.READY || newStart) clearPiRetryNotice();
-        pushInstantStatus(s);
-        if (!instantActive()) {
-            applyLegacyStatus(s);
-            return;
-        }
-        if (handoffDoneFlag) {
-            if (s.phase == StatusSnapshot.Phase.READY) {
-                // Real renderer crash / failed Pi page after takeover must never
-                // leave an empty screen: reveal the local desktop and let the
-                // recovery watchdog reload Pi underneath it. A slow page or a
-                // coding/settings route without Home markers is NOT a failure.
-                if (webView == null || pageFailed || recovery.hasUnresolvedPiFailure()) {
-                    fallBackToInstant(s);
-                    return;
-                }
-                if (webView != null && webShown) pushStatusToWeb();
-                return;
-            }
-            // Pi stopped/failed after takeover: reveal the local desktop again.
-            fallBackToInstant(s);
-        }
-        if (s.phase == StatusSnapshot.Phase.READY) {
-            if (newStart) {
-                webPageReady = false;
-                pageSignedOutSeen = false;
-                renderFailureCount = 0;
-                lastWebError = null;
-                pageFailed = false;
-                handoff.resetPi();
-                recovery.resetPiForNewRuntime(nowUptime());
-                piHomeReportedThisRun = false;
-                piReportedVersion = 0L;
-            }
-            if (pageFailed) {
-                pushInstantErrorEvent(lastWebError == null ? "Roam 页面没能打开" : lastWebError);
-                return;
-            }
-            if (recovery.hasUnresolvedPiFailure()) {
-                // Real error/crash recovery (backoff + bounded retries) owns the
-                // reload; keep the local desktop usable instead of bypassing it.
-                if (loadingLayer != null) loadingLayer.setVisibility(View.GONE);
-                if (failureLayer != null) failureLayer.setVisibility(View.GONE);
-                if (instantView != null) instantView.setVisibility(View.VISIBLE);
-                if (webView != null) webView.setVisibility(View.GONE);
-                webShown = false;
-                return;
-            }
-            ensureWebView(s.port);
-            if (webView == null) return;
-            String owner = runtime.getOwnerUrlInternal();
-            boolean signedInOnce = prefs.getBoolean(PREF_SIGNED_IN, false);
-            boolean canUseOwner = owner != null && ownerLinkTriedStartedAt != s.startedAtMs
-                    && (!signedInOnce || pageSignedOutSeen);
-            if (!webLoaded || newStart || canUseOwner) {
-                loadPiRoamPage();
-            }
-            if (webView != null) webView.setVisibility(View.VISIBLE);
-            if (webPageReady && !piProbeRunning) startProbeLoop();
-            return;
-        }
-        webLoaded = false;
-        webPageReady = false;
-        webShown = false;
-        stopProbeLoop();
-        if (instantView != null) instantView.setVisibility(View.VISIBLE);
-        if (s.phase == StatusSnapshot.Phase.PROOT_STARTING && s.port > 0) {
-            // Warm the Pi WebView under the opaque instant desktop so its first real paint is ready.
-            if (webView == null || webViewPort != s.port) ensureWebView(s.port);
-            if (webView != null) webView.setVisibility(View.VISIBLE);
-        } else if (webView != null) {
-            webView.setVisibility(View.GONE);
-        }
-        if (s.phase == StatusSnapshot.Phase.ERROR || s.phase == StatusSnapshot.Phase.DEGRADED) {
-            handoff.resetPi();
-            piHomeReportedThisRun = false;
-            metricsOnPiFailure(s);
-        }
-    }
-
-    private void applyLegacyStatus(StatusSnapshot s) {
-
-        if (s == null) return;
+        if (s.phase == StatusSnapshot.Phase.ERROR || s.phase == StatusSnapshot.Phase.DEGRADED) metricsOnPiFailure(s);
         if (s.phase == StatusSnapshot.Phase.READY) {
             boolean newStart = s.startedAtMs != loadedForStart;
             if (newStart) {
@@ -2413,7 +1203,6 @@ public class MainActivity extends Activity {
                 renderFailureCount = 0;
                 lastWebError = null;
                 pageFailed = false;
-                recovery.resetPiForNewRuntime(nowUptime());
             }
             if (pageFailed) {
                 showFailure("Roam 页面没能打开",
@@ -2474,12 +1263,10 @@ public class MainActivity extends Activity {
 
     private void onRetryPressed() {
         StatusSnapshot s = runtime.getStatus();
-        clearPiRetryNotice();
         pageFailed = false;
         lastWebError = null;
         if (s.phase == StatusSnapshot.Phase.READY) {
             runtime.beginHotResume();
-            recovery.resetPiForManualRetry(nowUptime());
             webLoaded = false;
             webPageReady = false;
             ensureWebView(s.port);
@@ -2504,17 +1291,9 @@ public class MainActivity extends Activity {
     }
 
     private void showPageFailure(String message) {
-        recovery.onPiPageFailed(nowUptime());
         pageFailed = true;
         lastWebError = message;
         webPageReady = false;
-        if (instantActive()) {
-            if (handoffDoneFlag) {
-                fallBackToInstant(runtime.getStatus());
-            }
-            pushInstantErrorEvent(message == null ? "Roam 页面没能打开" : message);
-            return;
-        }
         webShown = false;
         showFailure("Roam 页面没能打开",
                 message == null ? "页面加载失败" : message, "重新打开", runtime.getStatus());
@@ -2759,18 +1538,6 @@ public class MainActivity extends Activity {
                 webPageReady = false;
                 webShown = false;
                 renderFailureCount++;
-                recovery.onPiRendererGone(nowUptime());
-                if (handoffDoneFlag) {
-                    fallBackToInstant(runtime.getStatus());
-                }
-                if (instantActive()) {
-                    // Recovery watchdog recreates/reloads the Pi WebView with backoff;
-                    // the local desktop stays visible and usable meanwhile.
-                    if (renderFailureCount > 2) {
-                        showPageFailure("页面渲染进程多次异常，请重新打开");
-                    }
-                    return true;
-                }
                 if (renderFailureCount <= 2) {
                     main.postDelayed(() -> {
                         StatusSnapshot cur = runtime.getStatus();
@@ -2803,8 +1570,6 @@ public class MainActivity extends Activity {
             } catch (Throwable ignored) {}
         }
 
-        // Keep the Pi WebView at the bottom of the stack so the opaque instant
-        // desktop can cover it while it renders its real first paint.
         root.addView(wv, 0);
         webView = wv;
         if (localWebApp != null) {
@@ -2932,7 +1697,7 @@ public class MainActivity extends Activity {
         // Pi's own localStorage sign-in marker to avoid reloading the owner
         // link on every already-signed-in launch.
         view.evaluateJavascript(
-                InstantScripts.signInMarkerJs(),
+                PiScripts.signInMarkerJs(),
                 value -> main.post(() -> {
                     if (view != webView) return;
                     boolean signedIn = "true".equals(value) || "\"true\"".equals(value);
@@ -2958,25 +1723,12 @@ public class MainActivity extends Activity {
         lastWebError = null;
         renderFailureCount = 0;
         webPageReady = true;
-        recovery.onPiPageLoaded(nowUptime());
         applySafeAreaToPage();
         runtime.noteWebShown();
-        if (instantActive()) pushInstantStatus(runtime.getStatus());
         injectHelperAndPush();
         view.postDelayed(() -> {
             if (webView == view && webShown) injectHelperAndPush();
         }, 900);
-        if (instantActive()) {
-            // Real Pi Home stays hidden under the instant desktop until its
-            // rendered state matches the local state (or the grace elapses).
-            if (!handoffDoneFlag) {
-                if (webView != null) webView.setVisibility(View.VISIBLE);
-                startProbeLoop();
-            } else {
-                showWeb();
-            }
-            return;
-        }
         showWeb();
         beginDesktopProbe();
     }
@@ -2997,12 +1749,19 @@ public class MainActivity extends Activity {
         final WebView view = webView;
         if (view == null || !webShown) return;
         try {
-            view.evaluateJavascript(InstantScripts.desktopReadyJs(), value -> main.post(() -> {
+            view.evaluateJavascript(PiScripts.desktopReadyJs(), value -> main.post(() -> {
                 if (seq != interactiveProbeSeq || view != webView || !webShown
                         || desktopInteractiveReported) return;
                 if ("true".equals(value) || "\"true\"".equals(value)) {
                     desktopInteractiveReported = true;
                     runtime.noteDesktopInteractive();
+                    if (measurePiHomeMs < 0) {
+                        long ms = metricSinceOrigin();
+                        runtime.notePiHomeReady(ms);
+                        metricsOnPiHomeReady(ms);
+                        recordPiHomeOkMetric();
+                        maybeShowMetricsConsentPrompt();
+                    }
                 }
             }));
         } catch (Throwable ignored) {}
@@ -3066,6 +1825,8 @@ public class MainActivity extends Activity {
                         + (ok && enabled == metricsClient.isConsentGranted()) + ",\"enabled\":"
                         + (metricsClient != null && metricsClient.isConsentGranted())
                         + ",\"consent\":\"" + consent + "\",\"pending\":" + pending + "}");
+            } else if ("promptYield".equals(method)) {
+                onPromptYield();
             } else if ("codingClick".equals(method)) {
                 main.post(this::onPiCodingClickFromBridge);
                 replyProxy.postMessage("{\"id\":" + JsonUtil.escape(id) + ",\"ok\":true}");
@@ -3101,7 +1862,7 @@ public class MainActivity extends Activity {
         if (webView == null) return;
         if (!isCurrentPiPage(webView)) return;
         applySafeAreaToPage();
-        try { webView.evaluateJavascript(InstantScripts.helperJs(), null); } catch (Throwable ignored) {}
+        try { webView.evaluateJavascript(PiScripts.helperJs(), null); } catch (Throwable ignored) {}
         try { webView.evaluateJavascript(LocalWebScripts.BARS_PROBE_JS, null); } catch (Throwable ignored) {}
         pushStatusToWeb();
     }
@@ -3111,7 +1872,7 @@ public class MainActivity extends Activity {
         if (!isCurrentPiPage(webView)) return;
         String json = runtime.getStatus().toBridgeJson();
         try {
-            webView.evaluateJavascript(InstantScripts.statusPushJs(json), null);
+            webView.evaluateJavascript(PiScripts.statusPushJs(json), null);
         } catch (Throwable ignored) {}
     }
 
@@ -3134,9 +1895,6 @@ public class MainActivity extends Activity {
         lastWebError = null;
         desktopInteractiveReported = false;
         interactiveProbeSeq++;
-        clearPiRetryNotice();
-        handoff.resetPi();
-        recovery.onPiLoadStarted(nowUptime());
         webView.loadUrl(url);
     }
 
@@ -3182,11 +1940,6 @@ public class MainActivity extends Activity {
 
     @Override
     public void onBackPressed() {
-        if (instantActive() && !handoffDoneFlag && instantView != null
-                && instantView.getVisibility() == View.VISIBLE) {
-            handleInstantBack();
-            return;
-        }
         if (localWebApp != null) {
             // Back stays inside the independent local app first (its own
             // history), then closes it and reveals the preserved Pi page.
@@ -3217,7 +1970,7 @@ public class MainActivity extends Activity {
         main.postDelayed(fallback, 600);
         try {
             webView.evaluateJavascript(
-                    InstantScripts.piBackJs(),
+                    PiScripts.piBackJs(),
                     value -> main.post(() -> {
                         if (done[0]) return;
                         done[0] = true;
@@ -3239,32 +1992,6 @@ public class MainActivity extends Activity {
         }
     }
 
-    private void handleInstantBack() {
-        if (backInFlight) return;
-        backInFlight = true;
-        final WebView iv = instantView;
-        if (iv == null) { backInFlight = false; moveTaskToBack(true); return; }
-        final boolean[] done = {false};
-        final Runnable fallback = () -> {
-            if (done[0]) return;
-            done[0] = true;
-            backInFlight = false;
-            moveTaskToBack(true);
-        };
-        main.postDelayed(fallback, 450);
-        try {
-            iv.evaluateJavascript(InstantScripts.instantBackJs(), value -> main.post(() -> {
-                if (done[0]) return;
-                done[0] = true;
-                backInFlight = false;
-                boolean handled = "true".equals(value) || "\"true\"".equals(value);
-                if (!handled) moveTaskToBack(true);
-            }));
-        } catch (Throwable t) {
-            main.post(fallback);
-        }
-    }
-
     @Override
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
@@ -3278,11 +2005,7 @@ public class MainActivity extends Activity {
         applyStatus(runtime.getStatus());
         if (hotReady && webShown && webPageReady && webView != null) {
             runtime.noteWebShown();
-            if (instantActive()) {
-                if (!handoffDoneFlag) startProbeLoop();
-            } else {
-                beginDesktopProbe();
-            }
+            beginDesktopProbe();
         }
     }
 
@@ -3302,18 +2025,13 @@ public class MainActivity extends Activity {
                 && webShown && webPageReady && webView != null) {
             runtime.beginHotResume();
             runtime.noteWebShown();
-            if (instantActive()) {
-                if (!handoffDoneFlag) startProbeLoop();
-            } else {
-                beginDesktopProbe();
-            }
+            beginDesktopProbe();
         }
     }
 
     @Override
     protected void onPause() {
         super.onPause();
-        syncPiPageNow();
         // Flush cookies (Pi sign-in and local app sessions) so login state
         // survives background/restart.
         try { CookieManager.getInstance().flush(); } catch (Throwable ignored) {}
@@ -3322,6 +2040,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onStop() {
         super.onStop();
+        codingProbeSeq++;
         onStopMetricsHooks();
     }
 
@@ -3367,19 +2086,6 @@ public class MainActivity extends Activity {
                 webView.destroy();
             } catch (Throwable ignored) {}
             webView = null;
-        }
-        stopProbeLoop();
-        stopPiPageWatch();
-        stopPiRecoveryLoop();
-        if (instantView != null) {
-            try {
-                root.removeView(instantView);
-                instantView.destroy();
-            } catch (Throwable ignored) {}
-            instantView = null;
-        }
-        if (instantIo != null) {
-            try { instantIo.shutdownNow(); } catch (Throwable ignored) {}
         }
         dismissMetricsPromptAndCancel();
         onDestroyMetricsHooks();
