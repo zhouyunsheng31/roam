@@ -1,12 +1,12 @@
-// Roam Coding phone shell (visual reference: roam-product/ref-283.jpg): a real Pi Roam phone view, not a second
+// Roam Coding phone shell: a real Pi Roam phone view, not a second
 // chat. Top bar circles are native controls (rail menu, command-menu search, real appearance preference, account);
 // the big white panel holds the real StartComposer or SessionFrame; the capsule is the native ModelPicker; the
 // floating composer is Pi's real Composer (attach / contenteditable / send); the bottom nav has three merged real
 // destinations (Home, the native sessions/projects drawer, Pi Settings). Pulling down (or the Home button) folds the
-// real page back to where it opened from; the top bar takes a light tint derived from the current desktop wallpaper.
+// real page back to where it opened from; the top bar and shell use the person's chosen theme color.
 
 import { PI_WORKSPACE } from "@earendil-works/pi-roam/v1";
-import { HomeApp, HomeStateKind, SettingsApp } from "@earendil-works/pi-roam/v1/home";
+import { HomeApp, HomeStateKind, SettingsApp, themeColorOption } from "@earendil-works/pi-roam/v1/home";
 import {
 	ChatBubbleIcon,
 	createPortal,
@@ -105,149 +105,166 @@ export function PhoneStartHero() {
 	);
 }
 
-/* ---------- Wallpaper-derived light tinth for the phone top bar ---------- */
+/* ---------- Theme color for the phone Coding top bar and shell ---------- */
 
-const FALLBACK_TINT = "hsl(200 34% 93%)";
-const PRESET_TINT_SAMPLE: Record<string, readonly [number, number, number]> = {
-	coast: [150, 211, 240],
-	paper: [241, 240, 236],
-	midnight: [35, 42, 96],
-	theme: [150, 211, 240],
-};
-const TINT_CACHE_KEY = "roam.coding.wall-tint";
+const FALLBACK_TINT = "hsl(203 58% 91%)";
+const THEME_COLOR_CACHE_KEY = "roam.coding.theme-color";
 
-/** A light tone with the wallpaper's hue: pastel of the average top band (never the image itself). */
-function tintFromRgb(r: number, g: number, b: number): string {
-	const rr = r / 255;
-	const gg = g / 255;
-	const bb = b / 255;
-	const max = Math.max(rr, gg, bb);
-	const min = Math.min(rr, gg, bb);
-	const d = max - min;
-	const l = (max + min) / 2;
-	let h = 0;
-	let s = 0;
-	if (d !== 0) {
-		s = d / (1 - Math.abs(2 * l - 1));
-		if (max === rr) h = ((gg - bb) / d) % 6;
-		else if (max === gg) h = (bb - rr) / d + 2;
-		else h = (rr - gg) / d + 4;
-		h *= 60;
-		if (h < 0) h += 360;
-	}
-	const outS = Math.min(0.32, s * 0.6);
-	return `hsl(${Math.round(h)} ${Math.round(outS * 100)}% 93%)`;
-}
-
-function tintForCustom(dataUrl: string): Promise<string> {
-	return new Promise((resolve) => {
-		const img = new Image();
-		img.onload = () => {
-			try {
-				const canvas = document.createElement("canvas");
-				canvas.width = 24;
-				canvas.height = 16;
-				const ctx = canvas.getContext("2d", { willReadFrequently: true });
-				if (ctx === null) {
-					resolve(FALLBACK_TINT);
-					return;
-				}
-				ctx.fillStyle = "#ffffff";
-				ctx.fillRect(0, 0, 24, 16);
-				ctx.drawImage(img, 0, 0, 24, 16);
-				const data = ctx.getImageData(0, 0, 24, 10).data;
-				let r = 0;
-				let g = 0;
-				let b = 0;
-				let n = 0;
-				for (let i = 0; i < data.length; i += 4) {
-					r += data[i] ?? 0;
-					g += data[i + 1] ?? 0;
-					b += data[i + 2] ?? 0;
-					n += 1;
-				}
-				resolve(n === 0 ? FALLBACK_TINT : tintFromRgb(r / n, g / n, b / n));
-			} catch {
-				resolve(FALLBACK_TINT);
-			}
-		};
-		img.onerror = () => resolve(FALLBACK_TINT);
-		img.src = dataUrl;
-	});
-}
-
-type WallpaperValue =
-	| { readonly kind: "preset"; readonly id: string }
-	| { readonly kind: "custom"; readonly dataUrl: string }
-	| { readonly kind: "theme" };
-
-function wallpaperKey(wallpaper: WallpaperValue | undefined): string {
-	if (wallpaper === undefined) return "none";
-	if (wallpaper.kind === "preset") return `preset:${wallpaper.id}`;
-	if (wallpaper.kind === "custom") return `custom:${wallpaper.dataUrl.length}:${wallpaper.dataUrl.slice(-48)}`;
-	return "theme";
-}
-
-function readCachedTint(key: string): string | null {
+function readCachedThemeColor(): string | null {
 	try {
-		const raw = sessionStorage.getItem(TINT_CACHE_KEY);
+		const raw = sessionStorage.getItem(THEME_COLOR_CACHE_KEY);
 		if (raw === null) return null;
-		const parsed = JSON.parse(raw) as { key?: unknown; tint?: unknown };
-		return parsed.key === key && typeof parsed.tint === "string" ? parsed.tint : null;
+		const option = themeColorOption(raw);
+		return option.id === raw ? raw : null;
 	} catch {
 		return null;
 	}
 }
 
-function writeCachedTint(key: string, tint: string): void {
-	try {
-		sessionStorage.setItem(TINT_CACHE_KEY, JSON.stringify({ key, tint }));
-	} catch {
-		// storage unavailable: the tint is recomputed on the next page
-	}
+function applyThemeColor(root: HTMLElement, id: string): void {
+	const option = themeColorOption(id);
+	root.style.setProperty("--roam-theme-color-light", option.light);
+	root.style.setProperty("--roam-theme-color-dark", option.dark);
+	root.style.setProperty("--roam-theme-color-accent", option.accent);
+	root.dataset.roamCodingTheme = option.id;
 }
 
-function resolveWallTint(wallpaper: WallpaperValue | undefined): Promise<string> {
-	if (wallpaper === undefined) return Promise.resolve(FALLBACK_TINT);
-	if (wallpaper.kind === "custom") return tintForCustom(wallpaper.dataUrl);
-	const id = wallpaper.kind === "preset" ? wallpaper.id : "theme";
-	const sample = PRESET_TINT_SAMPLE[id] ?? PRESET_TINT_SAMPLE.theme;
-	return Promise.resolve(tintFromRgb(sample[0], sample[1], sample[2]));
-}
-
-/** Reads the shared desktop state's wallpaper and exposes its pastel tone as `--roam-wall-bg` on <html>. */
-function useHomeWallpaperTint(): void {
+/**
+ * Reads the shared desktop state's theme color and exposes its light/dark surfaces as CSS variables on <html>.
+ * The Coding top bar (and the stage behind its white panel) uses them; wallpapers are never sampled for it.
+ */
+function useHomeThemeColor(): void {
 	const listed = useThings(PI_WORKSPACE, { kind: HomeStateKind });
 	const listedRow = listed.kind === "ready" ? listed.rows.find((row) => row.kind === HomeStateKind.name) : undefined;
-	const stateHold = useThing(HomeStateKind, PI_WORKSPACE, listedRow?.thing, ["wallpaper"]);
-	const wallpaper =
-		stateHold.kind === "ready" ? (stateHold.held.data.wallpaper as unknown as WallpaperValue) : undefined;
-	const key = wallpaperKey(wallpaper);
-	const wallpaperRef = useRef(wallpaper);
-	wallpaperRef.current = wallpaper;
+	const stateHold = useThing(HomeStateKind, PI_WORKSPACE, listedRow?.thing, ["themeColor"]);
+	const raw = stateHold.kind === "ready" ? (stateHold.held.data as { themeColor?: unknown }).themeColor : undefined;
+	const [cached] = useState<string | null>(() => readCachedThemeColor());
+	const id = raw !== undefined ? themeColorOption(raw).id : (cached ?? "coast");
 
-	useEffect(() => {
+	useLayoutEffect(() => {
 		const root = document.documentElement;
-		const cached = readCachedTint(key);
-		if (cached !== null) root.style.setProperty("--roam-wall-bg", cached);
-		else if (key === "none") root.style.setProperty("--roam-wall-bg", FALLBACK_TINT);
-		let cancelled = false;
-		void resolveWallTint(wallpaperRef.current).then((tint) => {
-			if (cancelled) return;
-			root.style.setProperty("--roam-wall-bg", tint);
-			writeCachedTint(key, tint);
-		});
-		return () => {
-			cancelled = true;
-		};
-	}, [key]);
+		applyThemeColor(root, id);
+		try {
+			sessionStorage.setItem(THEME_COLOR_CACHE_KEY, id);
+		} catch {
+			// storage unavailable: the color is still applied for this page
+		}
+	}, [id]);
 
 	useEffect(
 		() => () => {
-			document.documentElement.style.removeProperty("--roam-wall-bg");
+			const root = document.documentElement;
+			root.style.removeProperty("--roam-theme-color-light");
+			root.style.removeProperty("--roam-theme-color-dark");
+			root.style.removeProperty("--roam-theme-color-accent");
+			delete root.dataset.roamCodingTheme;
 		},
 		[],
 	);
+}
+
+/* ---------- Real send readiness signal ---------- */
+
+function visibleElement(element: Element | null): element is HTMLElement {
+	if (!(element instanceof HTMLElement) || element.hidden) return false;
+	if (element.getAttribute("aria-hidden") === "true") return false;
+	const style = getComputedStyle(element);
+	if (style.display === "none" || style.visibility === "hidden" || style.opacity === "0") return false;
+	const rect = element.getBoundingClientRect();
+	return rect.width > 0 && rect.height > 0;
+}
+
+/** A model capsule showing a concrete, currently offered model (its provider label follows the model name). */
+function modelCapsuleChosen(trigger: HTMLElement): boolean {
+	if (trigger.querySelector("[data-providers-gone]") !== null) return false;
+	const name = trigger.querySelector("[data-providers-name]");
+	if (!(name instanceof HTMLElement)) return false;
+	const text = (name.textContent ?? "").trim();
+	if (text.length === 0) return false;
+	// The "choose a model" placeholder renders the label alone; a chosen model is followed by its provider.
+	return name.nextElementSibling !== null;
+}
+
+/**
+ * Whether a send with non-empty draft text would really pass every native precondition right now (not counting the
+ * user's typing and not treating a visible disabled button as ready):
+ * - the phone Coding view is shown, not the denied/no-session start page;
+ * - a real native composer is visible with an editable field and Send/Stop affordance;
+ * - on the start screen, StartComposer's own StartState is ready with a chosen model (make + models loaded);
+ * - on a session, the composer carries no blocking state notice (no model / refused models / restore) and a concrete
+ *   model capsule is chosen.
+ * Read from the live DOM; the native composer only mounts once the session hold and its Send grant are ready.
+ */
+function codingSendReadyNow(): boolean {
+	const app = document.querySelector('[data-coding-app="phone"]');
+	if (!visibleElement(app)) return false;
+	if (app.closest("[hidden]") !== null) return false;
+	if (document.querySelector("[data-coding-start-denied]") !== null) return false;
+	const stage = app.querySelector("[data-roam-phone-stage]");
+	if (!visibleElement(stage)) return false;
+	const composer = [...stage.querySelectorAll("[data-composer]")].find((node) => visibleElement(node));
+	if (composer === undefined) return false;
+	const field = composer.querySelector('[data-composer-field] [contenteditable="true"]');
+	if (!visibleElement(field) || field.getAttribute("contenteditable") === "false") return false;
+	if (field.hasAttribute("disabled") || field.getAttribute("aria-disabled") === "true") return false;
+	if (composer.querySelector("[data-composer-send], [data-composer-stop]") === null) return false;
+	const start = app.querySelector("[data-coding-start]");
+	if (start !== null) {
+		// StartComposer's computed state: place + make + models ready and a concrete model for the first message.
+		if (app.querySelector('[data-roam-start-send-ready="true"]') === null) return false;
+	} else {
+		// A session composer: any state notice above the field (no model / refused models / archived restore) means the
+		// send path is not unconditionally ready.
+		const notice = composer.querySelector("[data-composer-state]");
+		if (visibleElement(notice)) return false;
+	}
+	const triggers = [...stage.querySelectorAll("[data-providers-model-trigger]")].filter((node) => visibleElement(node));
+	if (!triggers.some((node) => modelCapsuleChosen(node as HTMLElement))) return false;
+	return true;
+}
+
+/**
+ * Publishes `html[data-roam-coding-send-ready="true"]` only while a real send would succeed right now; removes the
+ * attribute otherwise and on unmount. The Android shell uses it as the codingSendReadyMs signal (with codingInputMs).
+ */
+function CodingSendReadySignal() {
+	useEffect(() => {
+		const root = document.documentElement;
+		let last: boolean | null = null;
+		let frame = 0;
+		const evaluate = () => {
+			frame = 0;
+			const ready = codingSendReadyNow();
+			if (ready === last) return;
+			last = ready;
+			if (ready) root.dataset.roamCodingSendReady = "true";
+			else delete root.dataset.roamCodingSendReady;
+			try {
+				window.dispatchEvent(new CustomEvent("roam:coding-send-ready", { detail: { ready } }));
+			} catch {
+				// ignore
+			}
+		};
+		const schedule = () => {
+			if (frame === 0) frame = requestAnimationFrame(evaluate);
+		};
+		evaluate();
+		const observer = new MutationObserver(schedule);
+		observer.observe(document.body, {
+			subtree: true,
+			childList: true,
+			attributes: true,
+			characterData: true,
+		});
+		const timer = window.setInterval(evaluate, 250);
+		return () => {
+			observer.disconnect();
+			window.clearInterval(timer);
+			if (frame !== 0) cancelAnimationFrame(frame);
+			delete root.dataset.roamCodingSendReady;
+		};
+	}, []);
+	return null;
 }
 
 /* ---------- Stage / bottom navigation ---------- */
@@ -264,9 +281,10 @@ export function PhoneStage({
 	readonly openDrawer: () => void;
 	readonly exitToHome: () => void;
 }) {
-	useHomeWallpaperTint();
+	useHomeThemeColor();
 	return (
 		<div className={styles.phoneStage} data-roam-phone-stage="">
+			<CodingSendReadySignal />
 			<div className={styles.phonePanel} data-roam-phone-panel="">
 				<div className={styles.phoneContent} data-roam-phone-content="">
 					{children}
@@ -617,8 +635,9 @@ function createHomeBackdrop(): HTMLElement {
 		backdrop.style.backgroundRepeat = info.backgroundRepeat ?? "no-repeat";
 		return backdrop;
 	}
-	const tint = getComputedStyle(document.documentElement).getPropertyValue("--roam-wall-bg").trim();
-	backdrop.style.background = tint.length > 0 ? tint : FALLBACK_TINT;
+	const bodyTint = getComputedStyle(document.body).backgroundColor;
+	backdrop.style.background =
+		bodyTint.length > 0 && bodyTint !== "rgba(0, 0, 0, 0)" && bodyTint !== "transparent" ? bodyTint : FALLBACK_TINT;
 	return backdrop;
 }
 

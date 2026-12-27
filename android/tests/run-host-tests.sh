@@ -24,8 +24,18 @@ javac -encoding UTF-8 -d "$CLASSES" \
   "$ROOT/src/app/roam/pocket/TarExtractor.java" \
   "$ROOT/src/app/roam/pocket/HardlinkProbe.java" \
   "$ROOT/src/app/roam/pocket/Link2SymlinkPolicy.java" \
+  "$ROOT/src/app/roam/pocket/MiniJson.java" \
+  "$ROOT/src/app/roam/pocket/InstantFingerprint.java" \
+  "$ROOT/src/app/roam/pocket/InstantStateStore.java" \
+  "$ROOT/src/app/roam/pocket/InstantHandoff.java" \
+  "$ROOT/src/app/roam/pocket/InstantPage.java" \
+  "$ROOT/src/app/roam/pocket/InstantScripts.java" \
+  "$ROOT/src/app/roam/pocket/LocalWebScripts.java" \
+  "$ROOT/src/app/roam/pocket/MetricsPromptPosition.java" \
+  "$ROOT/src/app/roam/pocket/PiDbSeedReader.java" \
+  "$ROOT/src/app/roam/pocket/StartupMetricsClient.java" \
   "$ROOT/tests/RunHostTests.java"
-ROAM_VERSION="${ROAM_VERSION:-0.2.2}"
+ROAM_VERSION="${ROAM_VERSION:-0.2.3}"
 PAYLOAD_GZ="${ROAM_PAYLOAD_GZ:-$ROOT/dist/payload-${ROAM_VERSION}/roam-linux-arm64.tar.gz}"
 PAYLOAD_MANIFEST="$(dirname "$PAYLOAD_GZ")/payload-manifest.json"
 export ROAM_EXPECT_SESSION_FRAME_SHA=""

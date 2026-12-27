@@ -20,6 +20,7 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.provider.OpenableColumns;
 import android.text.TextUtils;
 import android.util.TypedValue;
@@ -59,15 +60,22 @@ import androidx.webkit.WebViewFeature;
 import org.json.JSONObject;
 
 import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 /**
  * Roam Pocket main activity (0.2.1).
@@ -133,6 +141,50 @@ public class MainActivity extends Activity {
     private int interactiveProbeSeq = 0;
     private boolean resumedOnce = false;
 
+    // ---- Instant local desktop (bundled Launcher UI) + Pi handoff ----
+    private static final long INSTANT_READY_TIMEOUT_MS = 3500L;
+    private static final long PROBE_INTERVAL_MS = 150L;
+    private static final long PI_PAGE_WATCH_MS = 500L;
+    private InstantStateStore instantStore;
+    private PiDbSeedReader instantSeedReader;
+    private WebView instantView;
+    private boolean instantFailed = false;
+    private boolean instantReadyFlag = false;
+    private boolean handoffDoneFlag = false;
+    private boolean piHomeReportedThisRun = false;
+    private boolean piProbeRunning = false;
+    private int piProbeSeq = 0;
+    private String lastInstantStatusSent = "";
+    private StringBuilder instantSaveBuf = null;
+    private int instantSaveTotal = -1;
+    private ExecutorService instantIo;
+    private long metricOriginUptime = 0L;
+    private boolean hotResumeStart = false;
+    private final InstantHandoff handoff = new InstantHandoff();
+    private int pageWatchSeq = 0;
+    private int instantLoadToken = 0;
+    private long piReportedVersion = 0L;
+    private boolean piCodingClickMillisSet = false;
+    private long lastSnapshotPollUptime = -1L;
+    private final Object instantWallpaperLock = new Object();
+    private String instantPinnedWallpaperDataUrl = null;
+    private boolean instantSplitBootActive = false;
+    private boolean instantSplitBootFetched = false;
+
+    // ---- Startup metrics (anonymous opt-in; default unset, zero network) ----
+    private static final String STARTUP_METRICS_ENDPOINT = "https://154.219.117.27:18796/v1/startup-metrics";
+    private StartupMetricsClient metricsClient;
+    private boolean instantMetricRecorded = false;
+    private boolean piHomeMetricRecorded = false;
+    private boolean startupMetricRecorded = false;
+    private long measurePiHomeMs = -1L;
+    private long measureHandoffMs = -1L;
+    private boolean codingInputPending = false;
+    private boolean codingSendPending = false;
+    private long codingClickAtUptime = -1L;
+    private boolean buildChannelPublic = false;
+    private View metricsPromptView = null;
+
     // Plugin-registered local Web apps (no bridge, own origin only) and edge-to-edge state.
     private LocalWebRegistry localWebRegistry;
     private LocalWebAppView localWebApp;
@@ -155,29 +207,6 @@ public class MainActivity extends Activity {
     private final PocketRuntime.Listener runtimeListener = snapshot ->
             main.post(() -> applyStatus(snapshot));
 
-    private static final String HELPER_JS =
-            "(function(){"
-            + "if(window.__roamShellHelperInstalled)return;"
-            + "window.__roamShellHelperInstalled=true;"
-            + "var b=window.__RoamBridge;var pending={};var seq=0;"
-            + "function call(method,params){return new Promise(function(resolve,reject){"
-            + "if(!b){reject(new Error('bridge unavailable'));return;}"
-            + "var id='r'+(++seq)+'-'+Date.now();"
-            + "pending[id]={resolve:resolve,reject:reject,timer:setTimeout(function(){delete pending[id];reject(new Error('bridge timeout'));},3000)};"
-            + "try{b.postMessage(JSON.stringify({id:id,method:method,params:params||{}}));}"
-            + "catch(e){clearTimeout(pending[id].timer);delete pending[id];reject(e);}"
-            + "});}"
-            + "if(b){b.onmessage=function(event){try{var m=JSON.parse(event.data);"
-            + "var p=m&&m.id&&pending[m.id];if(!p)return;"
-            + "clearTimeout(p.timer);delete pending[m.id];"
-            + "if(m.ok)p.resolve(m);else p.reject(new Error(m.error||'bridge error'));}catch(e){}};}"
-            + "window.RoamAndroid={getStatus:function(){return call('getStatus');},getStatusSync:function(){return window.__ROAM_STATUS__||null;}};"
-            + "window.RoamIcon={setIcon:function(name){"
-            + "if(name!=='roam'&&name!=='orange'&&name!=='blue')return;"
-            + "try{if(b)b.postMessage(JSON.stringify({id:'icon-'+Date.now(),method:'setIcon',params:{name:name}}));}catch(e){}"
-            + "}};"
-            + "})();";
-
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
@@ -190,14 +219,292 @@ public class MainActivity extends Activity {
                 && initialStatus.phase == StatusSnapshot.Phase.READY
                 && initialStatus.processAlive;
         if (hotReadyOnCreate) runtime.beginHotResume();
+        hotResumeStart = hotReadyOnCreate;
+        metricOriginUptime = hotReadyOnCreate ? SystemClock.uptimeMillis() : processStartUptime();
+        File filesDir = getFilesDir();
+        instantSeedReader = new PiDbSeedReader(new File(filesDir, "home"));
+        instantStore = new InstantStateStore(filesDir, instantSeedReader);
+        try { instantStore.load(); } catch (Throwable ignored) {}
+        buildChannelPublic = "public".equals(loadBuildChannel());
+        try {
+            String vn = "0.2.3";
+            int vc = 6;
+            try {
+                android.content.pm.PackageInfo pi = getPackageManager().getPackageInfo(getPackageName(), 0);
+                if (pi.versionName != null && !pi.versionName.isEmpty()) vn = pi.versionName;
+                vc = pi.versionCode;
+            } catch (Throwable ignored) {}
+            metricsClient = new StartupMetricsClient(new File(filesDir, "startup-metrics"),
+                    STARTUP_METRICS_ENDPOINT, vn, vc);
+            if (metricsClient.isConsentGranted()) metricsClient.flushAsync();
+        } catch (Throwable ignored) {}
+        instantIo = Executors.newSingleThreadExecutor(r -> {
+            Thread t = new Thread(r, "roam-instant-io");
+            t.setDaemon(true);
+            return t;
+        });
         configureWindow();
         setContentView(buildUi());
+        ensureInstantView();
         installWindowInsets();
         applyIcon(prefs.getString(PREF_ICON, DEFAULT_ICON), false);
         runtime.addListener(runtimeListener);
         applyStatus(runtime.getStatus());
         applyCurrentSystemBars();
         startRuntimeService();
+    }
+
+    private String loadBuildChannel() {
+        try {
+            byte[] raw = readAssetBytes("build-meta.json");
+            Map<String, Object> m = MiniJson.parseObject(new String(raw, StandardCharsets.UTF_8));
+            String c = MiniJson.asString(m.get("channel"));
+            return c == null ? "internal" : c;
+        } catch (Throwable ignored) {
+            return "internal";
+        }
+    }
+
+    private Runnable metricsPromptRetry = null;
+    private int metricsPromptSeq = 0;
+    private boolean promptShowing = false;
+
+
+
+
+    private void cancelMetricsPromptRetry() {
+        if (metricsPromptRetry != null) {
+            try { main.removeCallbacks(metricsPromptRetry); } catch (Throwable ignored) {}
+            metricsPromptRetry = null;
+        }
+    }
+
+    private void removeMetricsPromptView() {
+        if (metricsPromptView != null) {
+            try { root.removeView(metricsPromptView); } catch (Throwable ignored) {}
+            metricsPromptView = null;
+        }
+        if (promptShowing) {
+            promptShowing = false;
+            if (instantView != null && !instantFailed) {
+                try { instantView.evaluateJavascript(InstantScripts.promptYieldOffJs(), null); } catch (Throwable ignored) {}
+            }
+        }
+    }
+
+    /** Hide the prompt without deciding consent (yield for a gesture or app switch). */
+    private void hideMetricsPrompt() {
+        removeMetricsPromptView();
+    }
+
+    /** Hide and stop any scheduled re-show (handoff, local app, decision, destroy). */
+    private void dismissMetricsPromptAndCancel() {
+        metricsPromptSeq++;
+        cancelMetricsPromptRetry();
+        removeMetricsPromptView();
+    }
+
+    private void scheduleMetricsPromptRetry(long delayMs) {
+        if (!buildChannelPublic || metricsClient == null || !metricsClient.needsConsentPrompt()) return;
+        cancelMetricsPromptRetry();
+        final int seq = metricsPromptSeq;
+        metricsPromptRetry = () -> {
+            metricsPromptRetry = null;
+            if (seq != metricsPromptSeq) return;
+            maybeShowMetricsConsentPrompt();
+        };
+        main.postDelayed(metricsPromptRetry, Math.max(0L, delayMs));
+    }
+
+    /** JS pointerdown asks the prompt to yield while the person interacts with the desktop. */
+    private void onPromptYield() {
+        if (metricsPromptView == null) return;
+        hideMetricsPrompt();
+        scheduleMetricsPromptRetry(4500L);
+    }
+
+    private static double numOf(Object v) {
+        if (v instanceof Number) return ((Number) v).doubleValue();
+        return 0.0;
+    }
+
+    private static double[] rectOf(Object v) {
+        java.util.List<Object> list = MiniJson.asArray(v);
+        if (list == null || list.size() < 4) return null;
+        return new double[]{numOf(list.get(0)), numOf(list.get(1)), numOf(list.get(2)), numOf(list.get(3))};
+    }
+
+    /**
+     * Public builds only: non-blocking first-run consent card shown only after
+     * the local desktop is ready, placed in an empty wallpaper band that does
+     * not cover app icons or the Dock. Internal builds stay unset/off; once a
+     * choice was made in settings (or here) it never shows again.
+     */
+    private void maybeShowMetricsConsentPrompt() {
+        if (!buildChannelPublic || metricsClient == null || root == null) return;
+        if (metricsPromptView != null || !metricsClient.needsConsentPrompt()) return;
+        if (!instantActive() || !instantReadyFlag || handoffDoneFlag) return;
+        if (handoff.pendingKind != null || instantView == null || instantView.getVisibility() != View.VISIBLE) return;
+        if (root.getWidth() <= 0) { scheduleMetricsPromptRetry(250L); return; }
+        final int seq = ++metricsPromptSeq;
+        try {
+            instantView.evaluateJavascript(InstantScripts.promptRectsJs(), value -> main.post(() -> {
+                if (seq != metricsPromptSeq) return;
+                if (!buildChannelPublic || metricsClient == null || !metricsClient.needsConsentPrompt()) return;
+                if (!instantActive() || !instantReadyFlag || handoffDoneFlag || handoff.pendingKind != null) return;
+                Map<String, Object> m = null;
+                Object parsed = parseInnerJson(value);
+                if (parsed instanceof Map) {
+                    try { m = MiniJson.asObject(parsed); } catch (Throwable ignored) {}
+                }
+                if (m == null) return;
+                double[] head = rectOf(m.get("head"));
+                double[] look = rectOf(m.get("look"));
+                double[] grid = rectOf(m.get("grid"));
+                double[] dots = rectOf(m.get("dots"));
+                double[] dock = rectOf(m.get("dock"));
+                if (grid == null || dock == null) return;
+                int vw = (int) Math.round(numOf(m.get("w")));
+                int vh = (int) Math.round(numOf(m.get("h")));
+                int headerBottom = head == null ? 0 : (int) Math.round(head[1]);
+                int lookBottom = look == null ? 0 : (int) Math.round(look[1]);
+                int safeTopCss = Math.max(0, Math.round(insetSafeTop / Math.max(0.01f, getResources().getDisplayMetrics().density)));
+                int safeBottomCss = Math.max(0, Math.round(insetSafeBottom / Math.max(0.01f, getResources().getDisplayMetrics().density)));
+                MetricsPromptPosition.Placement p = MetricsPromptPosition.place(
+                        vw, vh, safeTopCss, safeBottomCss,
+                        headerBottom, lookBottom,
+                        (int) Math.round(grid[0]), (int) Math.round(grid[1]),
+                        dots == null ? -1 : (int) Math.round(dots[0]),
+                        (int) Math.round(dock[0]));
+                if (!p.visible) return;
+                showMetricsPromptCard(p, seq);
+            }));
+        } catch (Throwable ignored) {}
+    }
+
+    private void showMetricsPromptCard(MetricsPromptPosition.Placement p, int seq) {
+        try {
+            if (metricsPromptView != null || seq != metricsPromptSeq) return;
+            final LinearLayout card = new LinearLayout(this);
+            GradientDrawable bg = new GradientDrawable();
+            bg.setColor(Color.WHITE);
+            bg.setCornerRadius(dp(p.compact ? 14 : 18));
+            bg.setStroke(dp(1), Color.parseColor("#E3E5E1"));
+            card.setBackground(bg);
+            card.setClickable(false);
+            card.setFocusable(false);
+
+            LinearLayout btnRow = new LinearLayout(this);
+            btnRow.setOrientation(LinearLayout.HORIZONTAL);
+            btnRow.setGravity(Gravity.CENTER_VERTICAL);
+
+            Button no = new Button(this);
+            no.setText("暂不");
+            no.setAllCaps(false);
+            no.setTextColor(COLOR_MUTED);
+            no.setBackgroundColor(Color.TRANSPARENT);
+            no.setPadding(0, 0, 0, 0);
+            no.setOnClickListener(v -> resolveMetricsConsent(false));
+
+            Button yes = new Button(this);
+            yes.setText("同意");
+            yes.setAllCaps(false);
+            yes.setTextColor(Color.WHITE);
+            GradientDrawable ybg = new GradientDrawable();
+            ybg.setColor(COLOR_ACCENT);
+            ybg.setCornerRadius(dp(11));
+            yes.setBackground(ybg);
+            yes.setPadding(0, 0, 0, 0);
+            yes.setOnClickListener(v -> resolveMetricsConsent(true));
+
+            if (p.compact) {
+                card.setOrientation(LinearLayout.HORIZONTAL);
+                card.setGravity(Gravity.CENTER_VERTICAL);
+                card.setPadding(dp(10), dp(3), dp(5), dp(3));
+                TextView msg = new TextView(this);
+                msg.setText("匿名启动耗时（仅版本/耗时/结果，不含内容/标识，可在设置关闭）");
+                msg.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f);
+                msg.setTextColor(COLOR_ACCENT);
+                msg.setMaxLines(2);
+                msg.setLineSpacing(0f, 0.95f);
+                LinearLayout.LayoutParams msgLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+                card.addView(msg, msgLp);
+                no.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+                yes.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+                btnRow.addView(no, new LinearLayout.LayoutParams(dp(46), dp(30)));
+                LinearLayout.LayoutParams yesLp = new LinearLayout.LayoutParams(dp(52), dp(30));
+                yesLp.leftMargin = dp(2);
+                btnRow.addView(yes, yesLp);
+                card.addView(btnRow, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(30)));
+            } else {
+                card.setOrientation(LinearLayout.VERTICAL);
+                card.setPadding(dp(14), dp(8), dp(14), dp(6));
+                TextView title = new TextView(this);
+                title.setText("允许自动上传匿名启动耗时？");
+                title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+                title.setTextColor(COLOR_ACCENT);
+                title.setTypeface(Typeface.DEFAULT_BOLD);
+                card.addView(title, new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+                TextView msg = new TextView(this);
+                msg.setText("仅上传 Roam 版本、启动类型、各阶段耗时与结果；不含聊天、文件、密钥或设备标识。同意后自动上传，可随时在设置中关闭并清空待上传记录。");
+                msg.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+                msg.setTextColor(COLOR_MUTED);
+                msg.setLineSpacing(dp(1), 1f);
+                msg.setMaxLines(3);
+                LinearLayout.LayoutParams msgLp = new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                msgLp.topMargin = dp(2);
+                card.addView(msg, msgLp);
+                btnRow.setGravity(Gravity.END);
+                no.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+                yes.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+                btnRow.addView(no, new LinearLayout.LayoutParams(dp(56), dp(30)));
+                LinearLayout.LayoutParams yesLp = new LinearLayout.LayoutParams(dp(64), dp(30));
+                yesLp.leftMargin = dp(6);
+                btnRow.addView(yes, yesLp);
+                LinearLayout.LayoutParams rowLp = new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, dp(30));
+                rowLp.topMargin = dp(2);
+                card.addView(btnRow, rowLp);
+            }
+
+            float density = getResources().getDisplayMetrics().density;
+            if (density <= 0f) density = 1f;
+            int rootW = root.getWidth();
+            int widthPx = Math.min(rootW - dp(12), dp(p.widthLimit));
+            int leftMargin = Math.max(0, (rootW - widthPx) / 2);
+            FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(widthPx, dp(p.height));
+            lp.gravity = Gravity.TOP | Gravity.START;
+            lp.leftMargin = leftMargin;
+            lp.topMargin = dp(p.top);
+            card.setLayoutParams(lp);
+            // No elevation/shadow: flat modern card.
+            root.addView(card, lp);
+            card.bringToFront();
+            metricsPromptView = card;
+            promptShowing = true;
+            try { instantView.evaluateJavascript(InstantScripts.promptYieldOnJs(), null); } catch (Throwable ignored) {}
+        } catch (Throwable ignored) {}
+    }
+
+    private void resolveMetricsConsent(boolean enabled) {
+        try { if (metricsClient != null) metricsClient.setConsent(enabled); } catch (Throwable ignored) {}
+        dismissMetricsPromptAndCancel();
+    }
+
+    private long nowUptime() {
+        return SystemClock.uptimeMillis();
+    }
+
+    private long processStartUptime() {
+        try { return android.os.Process.getStartUptimeMillis(); }
+        catch (Throwable ignored) { return SystemClock.uptimeMillis(); }
+    }
+
+    private long metricSinceOrigin() {
+        long d = nowUptime() - metricOriginUptime;
+        return d < 0 ? 0L : d;
     }
 
     private void configureWindow() {
@@ -361,14 +668,19 @@ public class MainActivity extends Activity {
     }
 
     private void applySafeAreaToPage() {
+        String js = LocalWebScripts.safeAreaJs(
+                safeAreaTopCss, safeAreaBottomCss, safeAreaLeftCss, safeAreaRightCss);
+        WebView iv = instantView;
+        if (iv != null) {
+            try { iv.evaluateJavascript(js, null); } catch (Throwable ignored) {}
+        }
         WebView wv = webView;
         if (wv == null) return;
         try {
             String current = wv.getUrl();
             if (current == null) return;
             if (!isPiOrigin(Uri.parse(current))) return;
-            wv.evaluateJavascript(LocalWebScripts.safeAreaJs(
-                    safeAreaTopCss, safeAreaBottomCss, safeAreaLeftCss, safeAreaRightCss), null);
+            wv.evaluateJavascript(js, null);
         } catch (Throwable ignored) {}
     }
 
@@ -376,9 +688,23 @@ public class MainActivity extends Activity {
         boolean overlayVisible = (loadingLayer != null && loadingLayer.getVisibility() == View.VISIBLE)
                 || (failureLayer != null && failureLayer.getVisibility() == View.VISIBLE);
         boolean appVisible = localWebApp != null && localWebApp.isShowing();
+        boolean instantVisible = instantActive() && !handoffDoneFlag
+                && instantView != null && instantView.getVisibility() == View.VISIBLE;
         boolean statusDarkBackground;
         boolean navDarkBackground;
-        if (overlayVisible || appVisible) {
+        if (instantVisible) {
+            // Match the instant wallpaper brightness (only the dark preset uses light icons).
+            boolean darkWall = false;
+            try {
+                Map<String, Object> st = instantStore == null ? null : instantStore.getStateCopy();
+                Map<String, Object> wall = st == null ? null : MiniJson.asObject(st.get("wallpaper"));
+                String kind = wall == null ? null : MiniJson.asString(wall.get("kind"));
+                String id = wall == null ? null : MiniJson.asString(wall.get("id"));
+                darkWall = "preset".equals(kind) && "midnight".equals(id);
+            } catch (Throwable ignored) {}
+            statusDarkBackground = darkWall;
+            navDarkBackground = darkWall;
+        } else if (overlayVisible || appVisible) {
             // Loading/failure pages and the independent app frame use the light surface background.
             statusDarkBackground = false;
             navDarkBackground = false;
@@ -448,6 +774,1098 @@ public class MainActivity extends Activity {
             return new int[]{cutout.getSafeInsetLeft(), cutout.getSafeInsetTop(),
                     cutout.getSafeInsetRight(), cutout.getSafeInsetBottom()};
         }
+    }
+
+    // ===================== Instant local desktop (bundled Launcher UI) =====================
+
+
+
+
+
+
+    private int lastInstantPageSeen = -1;
+    private int lastWatchedPiPage = -1;
+
+    private void ensureInstantView() {
+        if (instantView != null || instantFailed || root == null) return;
+        final WebView wv = new WebView(this);
+        wv.setLayoutParams(new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        wv.setBackgroundColor(COLOR_SURFACE);
+        wv.setVisibility(View.VISIBLE);
+        wv.setOverScrollMode(View.OVER_SCROLL_NEVER);
+
+        WebSettings settings = wv.getSettings();
+        settings.setJavaScriptEnabled(true);
+        if (Build.VERSION.SDK_INT >= 29) {
+            try { settings.setForceDark(WebSettings.FORCE_DARK_OFF); } catch (Throwable ignored) {}
+        }
+        if (Build.VERSION.SDK_INT >= 33) {
+            try { settings.setAlgorithmicDarkeningAllowed(false); } catch (Throwable ignored) {}
+        }
+        settings.setDomStorageEnabled(true);
+        settings.setDatabaseEnabled(false);
+        settings.setAllowFileAccess(false);
+        settings.setAllowContentAccess(true);
+        settings.setAllowFileAccessFromFileURLs(false);
+        settings.setAllowUniversalAccessFromFileURLs(false);
+        settings.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
+        settings.setGeolocationEnabled(false);
+        settings.setSaveFormData(false);
+        settings.setSupportZoom(false);
+        settings.setBuiltInZoomControls(false);
+        settings.setDisplayZoomControls(false);
+        settings.setMediaPlaybackRequiresUserGesture(true);
+        settings.setJavaScriptCanOpenWindowsAutomatically(false);
+        settings.setSupportMultipleWindows(false);
+        settings.setCacheMode(WebSettings.LOAD_DEFAULT);
+        try {
+            CookieManager cookies = CookieManager.getInstance();
+            cookies.setAcceptThirdPartyCookies(wv, false);
+        } catch (Throwable ignored) {}
+
+        wv.setWebChromeClient(new WebChromeClient() {
+            @Override
+            public void onPermissionRequest(android.webkit.PermissionRequest request) {
+                if (request != null) request.deny();
+            }
+            @Override
+            public void onGeolocationPermissionsShowPrompt(String origin,
+                                                           android.webkit.GeolocationPermissions.Callback callback) {
+                if (callback != null) callback.invoke(origin, false, false);
+            }
+            @Override
+            public boolean onShowFileChooser(WebView view, ValueCallback<Uri[]> filePathCallback,
+                                             FileChooserParams fileChooserParams) {
+                return handleInstantFileChooser(view, filePathCallback, fileChooserParams);
+            }
+        });
+
+        wv.setWebViewClient(new WebViewClient() {
+            @Override
+            public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
+                Uri uri = request == null ? null : request.getUrl();
+                if (uri == null) return true;
+                if ("about".equalsIgnoreCase(uri.getScheme())) return false;
+                String url = uri.toString();
+                if (InstantPage.isInstantUrl(url)) return false;
+                return true; // never navigate to third-party pages or launch external intents from the local desktop
+            }
+            @Override
+            public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
+                Uri uri = request == null ? null : request.getUrl();
+                if (uri == null) return blockedResponse();
+                String url = uri.toString();
+                if (InstantPage.isInstantResource(url)) return serveInstant(url);
+                return blockedResponse();
+            }
+            @Override
+            public void onPageCommitVisible(WebView view, String url) {
+                if (view == instantView) applySafeAreaToPage();
+            }
+            @Override
+            public void onPageFinished(WebView view, String url) {
+                if (view == instantView) {
+                    applySafeAreaToPage();
+                    pushInstantStatus(runtime.getStatus());
+                }
+            }
+            @Override
+            public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
+                if (view == instantView && request != null && request.isForMainFrame()) {
+                    onInstantFailed("error");
+                }
+            }
+            @Override
+            public void onReceivedHttpError(WebView view, WebResourceRequest request, WebResourceResponse response) {
+                if (view == instantView && request != null && request.isForMainFrame()
+                        && response != null && response.getStatusCode() >= 400) {
+                    onInstantFailed("http");
+                }
+            }
+            @Override
+            public boolean onRenderProcessGone(WebView view, android.webkit.RenderProcessGoneDetail detail) {
+                if (view == instantView) {
+                    onInstantFailed("crashed");
+                    return true;
+                }
+                return false;
+            }
+        });
+
+        if (WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
+            try {
+                Set<String> origins = new HashSet<String>(Arrays.asList(InstantPage.ORIGIN));
+                WebViewCompat.addWebMessageListener(wv, InstantPage.BRIDGE_OBJECT, origins,
+                        new WebViewCompat.WebMessageListener() {
+                            @Override
+                            public void onPostMessage(WebView webView, WebMessageCompat message, Uri sourceOrigin,
+                                                      boolean isMainFrame, JavaScriptReplyProxy replyProxy) {
+                                handleInstantBridgeMessage(webView, message, sourceOrigin, isMainFrame, replyProxy);
+                            }
+                        });
+            } catch (Throwable ignored) {}
+        }
+
+        root.addView(wv);
+        instantView = wv;
+        loadingLayer.setVisibility(View.GONE);
+        failureLayer.setVisibility(View.GONE);
+        applySafeAreaToPage();
+        reloadInstantPage();
+    }
+
+    private void reloadInstantPage() {
+        WebView iv = instantView;
+        if (iv == null) return;
+        instantReadyFlag = false;
+        handoff.instantReady = false;
+        lastInstantStatusSent = "";
+        lastInstantPageSeen = -1;
+        if (instantStore != null) instantStore.resetUiBaseline();
+        final int token = ++instantLoadToken;
+        try { iv.loadUrl(InstantPage.URL); }
+        catch (Throwable t) { onInstantFailed("load"); return; }
+        main.postDelayed(() -> {
+            if (token == instantLoadToken && !instantReadyFlag && !instantFailed) onInstantFailed("timeout");
+        }, INSTANT_READY_TIMEOUT_MS);
+    }
+
+    private WebResourceResponse serveInstant(String url) {
+        if (InstantPage.isWallpaperRequest(url)) return serveInstantWallpaper();
+        String asset = InstantPage.assetPathFor(url);
+        if (asset == null) return blockedResponse();
+        try {
+            byte[] raw = readAssetBytes("instant/" + asset);
+            byte[] out;
+            if ("index.html".equals(asset)) {
+                String html = new String(raw, StandardCharsets.UTF_8);
+                String statusJson = null;
+                try { statusJson = InstantPage.statusJson(runtime.getStatus()); } catch (Throwable ignored) {}
+                String boot = "null";
+                String splitWall = null;
+                if (instantStore != null) {
+                    InstantStateStore.BootPayload bp = instantStore.buildBootPayload(statusJson);
+                    boot = bp.json;
+                    splitWall = bp.splitWallpaperDataUrl;
+                }
+                synchronized (instantWallpaperLock) {
+                    instantPinnedWallpaperDataUrl = splitWall;
+                    instantSplitBootActive = splitWall != null;
+                    instantSplitBootFetched = false;
+                }
+                html = InstantPage.injectBoot(html, boot);
+                out = html.getBytes(StandardCharsets.UTF_8);
+            } else {
+                out = raw;
+            }
+            Map<String, String> headers = new HashMap<String, String>();
+            headers.put("Cache-Control", "no-store");
+            return new WebResourceResponse(InstantPage.contentTypeFor(asset), "utf-8",
+                    200, "OK", headers, new ByteArrayInputStream(out));
+        } catch (Throwable t) {
+            return blockedResponse();
+        }
+    }
+
+    /**
+     * Split wallpaper channel (instant UI): same-origin text/plain UTF-8 raw data URL
+     * pinned to the exact boot snapshot version so the synchronous XHR in the page paints
+     * the exact original wallpaper without embedding multi-MB data in the HTML.
+     */
+    private WebResourceResponse serveInstantWallpaper() {
+        String dataUrl;
+        synchronized (instantWallpaperLock) {
+            if (!instantSplitBootActive || instantPinnedWallpaperDataUrl == null) {
+                Map<String, String> headers = new HashMap<String, String>();
+                headers.put("Cache-Control", "no-store");
+                return new WebResourceResponse("text/plain", "utf-8", 404, "Not Found", headers,
+                        new ByteArrayInputStream(new byte[0]));
+            }
+            dataUrl = instantPinnedWallpaperDataUrl;
+            instantSplitBootFetched = true;
+        }
+        Map<String, String> headers = new HashMap<String, String>();
+        headers.put("Cache-Control", "no-store");
+        byte[] body = dataUrl.getBytes(StandardCharsets.UTF_8);
+        return new WebResourceResponse("text/plain", "utf-8", 200, "OK", headers,
+                new ByteArrayInputStream(body));
+    }
+
+    private byte[] readAssetBytes(String path) throws Exception {
+        InputStream in = getAssets().open(path);
+        try {
+            ByteArrayOutputStream out = new ByteArrayOutputStream(65536);
+            byte[] buf = new byte[16384];
+            int r;
+            while ((r = in.read(buf)) >= 0) out.write(buf, 0, r);
+            return out.toByteArray();
+        } finally {
+            try { in.close(); } catch (Throwable ignored) {}
+        }
+    }
+
+    private boolean handleInstantFileChooser(WebView view, ValueCallback<Uri[]> callback,
+                                             WebChromeClient.FileChooserParams params) {
+        if (fileChooserCallback != null) {
+            try { fileChooserCallback.onReceiveValue(null); } catch (Throwable ignored) {}
+            fileChooserCallback = null;
+        }
+        boolean allowed = false;
+        try {
+            if (view != null && view == instantView) {
+                String pageUrl = view.getUrl();
+                String[] accept = params == null ? null : params.getAcceptTypes();
+                boolean capture = params != null && params.isCaptureEnabled();
+                int mode = params == null ? 0 : params.getMode();
+                allowed = pageUrl != null && InstantPage.isInstantOriginString(pageUrl)
+                        && !capture && (mode == 0 || mode == 1)
+                        && FileChooserPolicy.isImageOnlyRequest(accept);
+            }
+        } catch (Throwable ignored) {}
+        if (!allowed) {
+            if (callback != null) try { callback.onReceiveValue(null); } catch (Throwable ignored) {}
+            return true;
+        }
+        fileChooserCallback = callback;
+        try {
+            Intent intent = new Intent(Intent.ACTION_GET_CONTENT);
+            intent.addCategory(Intent.CATEGORY_OPENABLE);
+            intent.setType(FileChooserPolicy.pickerMimeType(params.getAcceptTypes()));
+            intent.putExtra(Intent.EXTRA_LOCAL_ONLY, true);
+            if (params.getMode() == WebChromeClient.FileChooserParams.MODE_OPEN_MULTIPLE) {
+                intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+            }
+            startActivityForResult(intent, REQ_FILE_CHOOSER);
+        } catch (Throwable t) {
+            fileChooserCallback = null;
+            if (callback != null) try { callback.onReceiveValue(null); } catch (Throwable ignored) {}
+            Toast.makeText(this, "无法打开图片选择器", Toast.LENGTH_SHORT).show();
+        }
+        return true;
+    }
+
+    private void handleInstantBridgeMessage(WebView view, WebMessageCompat message, Uri sourceOrigin,
+                                            boolean isMainFrame, JavaScriptReplyProxy replyProxy) {
+        try {
+            if (view != instantView || !isMainFrame || message == null || replyProxy == null) return;
+            if (message.getType() != WebMessageCompat.TYPE_STRING) return;
+            if (sourceOrigin == null || !InstantPage.isInstantOriginString(sourceOrigin.toString())) return;
+            String data = message.getData();
+            if (data == null || data.length() > 64000) return;
+            Map<String, Object> req = MiniJson.parseObject(data);
+            String id = MiniJson.asString(req.get("id"));
+            if (id == null) id = "";
+            String method = MiniJson.asString(req.get("method"));
+            if (method == null) return;
+            Map<String, Object> params = MiniJson.asObject(req.get("params"));
+            if (params == null) params = new LinkedHashMap<String, Object>();
+            final String mid = id;
+            final String mmethod = method;
+            final Map<String, Object> mparams = params;
+            final JavaScriptReplyProxy proxy = replyProxy;
+            main.post(() -> dispatchInstantBridge(mmethod, mid, mparams, proxy));
+        } catch (Throwable ignored) {
+            // Malformed instant bridge messages are ignored; never log their contents.
+        }
+    }
+
+    private void instantReply(JavaScriptReplyProxy proxy, String id, boolean ok, String error,
+                              Map<String, Object> extra) {
+        if (proxy == null) return;
+        try {
+            Map<String, Object> out = new LinkedHashMap<String, Object>();
+            out.put("id", id == null ? "" : id);
+            out.put("ok", Boolean.valueOf(ok));
+            if (!ok && error != null) out.put("error", error);
+            if (extra != null) for (Map.Entry<String, Object> e : extra.entrySet()) out.put(e.getKey(), e.getValue());
+            proxy.postMessage(MiniJson.stringify(out));
+        } catch (Throwable ignored) {}
+    }
+
+    private void dispatchInstantBridge(String method, String id, Map<String, Object> params,
+                                       JavaScriptReplyProxy proxy) {
+        try {
+            if ("instantReady".equals(method)) {
+                onInstantReady(id, params, proxy);
+            } else if ("requestOpen".equals(method)) {
+                String kind = MiniJson.asString(params.get("kind"));
+                String appId = MiniJson.asString(params.get("appId"));
+                String source = MiniJson.asString(params.get("source"));
+                if (source == null) source = "";
+                String normKind = ("programming".equals(kind) || "coding".equals(kind)
+                        || "dock".equals(source) || "pi.coding.app".equals(appId)) ? "coding" : "app";
+                onInstantRequestOpen(normKind, appId, nowUptime());
+                instantReply(proxy, id, true, null, null);
+            } else if ("promptYield".equals(method)) {
+                onPromptYield();
+                if (!id.isEmpty()) instantReply(proxy, id, true, null, null);
+            } else if ("cancelOpen".equals(method)) {
+                onInstantCancelOpen();
+                instantReply(proxy, id, true, null, null);
+            } else if ("retryPi".equals(method)) {
+                runtime.restart();
+                pushInstantEvent(InstantPage.simpleEventJson("retrying"));
+                instantReply(proxy, id, true, null, null);
+            } else if ("copyDiagnostic".equals(method)) {
+                copyDiagnosticReport();
+                instantReply(proxy, id, true, null, null);
+            } else if ("setIcon".equals(method)) {
+                String name = MiniJson.asString(params.get("name"));
+                if ("roam".equals(name) || "orange".equals(name) || "blue".equals(name)) {
+                    applyIcon(name, true);
+                    instantReply(proxy, id, true, null, null);
+                } else {
+                    instantReply(proxy, id, false, "invalid-icon", null);
+                }
+            } else if ("pageChanged".equals(method)) {
+                int p = MiniJson.intOf(params.get("page"), -1);
+                if (p >= 0) {
+                    p = Math.max(0, Math.min(11, p));
+                    handoff.instantPage = p;
+                    final int fp = p;
+                    if (instantIo != null) instantIo.execute(() -> instantStore.setPage(fp));
+                }
+                instantReply(proxy, id, true, null, null);
+            } else if ("getStatus".equals(method)) {
+                Map<String, Object> extra = new LinkedHashMap<String, Object>();
+                extra.put("status", InstantPage.statusMap(runtime.getStatus()));
+                instantReply(proxy, id, true, null, extra);
+            } else if ("saveStart".equals(method)) {
+                int total = MiniJson.intOf(params.get("totalChars"), -1);
+                if (total < 0 || total > InstantStateStore.MAX_SNAPSHOT_CHARS) {
+                    instantSaveBuf = null;
+                    instantSaveTotal = -1;
+                    instantReply(proxy, id, false, "invalid-size", null);
+                } else {
+                    instantSaveBuf = new StringBuilder(Math.min(total, 65536));
+                    instantSaveTotal = total;
+                    instantReply(proxy, id, true, null, null);
+                }
+            } else if ("saveChunk".equals(method)) {
+                int offset = MiniJson.intOf(params.get("offset"), -1);
+                String data = MiniJson.asString(params.get("data"));
+                if (instantSaveBuf == null || data == null || offset != instantSaveBuf.length()
+                        || data.length() > 30000
+                        || instantSaveBuf.length() + data.length() > InstantStateStore.MAX_SNAPSHOT_CHARS) {
+                    instantSaveBuf = null;
+                    instantSaveTotal = -1;
+                    instantReply(proxy, id, false, "invalid-chunk", null);
+                } else {
+                    instantSaveBuf.append(data);
+                    if (!id.isEmpty()) instantReply(proxy, id, true, null, null);
+                }
+            } else if ("saveCommit".equals(method)) {
+                int total = MiniJson.intOf(params.get("totalChars"), -1);
+                if (instantSaveBuf == null || total != instantSaveTotal || instantSaveBuf.length() != total) {
+                    instantSaveBuf = null;
+                    instantSaveTotal = -1;
+                    instantReply(proxy, id, false, "incomplete-snapshot", null);
+                } else {
+                    final String json = instantSaveBuf.toString();
+                    instantSaveBuf = null;
+                    instantSaveTotal = -1;
+                    final JavaScriptReplyProxy replyProxy = proxy;
+                    final String replyId = id;
+                    final boolean protectUnfetchedSplit;
+                    synchronized (instantWallpaperLock) {
+                        protectUnfetchedSplit = instantSplitBootActive && !instantSplitBootFetched;
+                    }
+                    if (instantIo == null) {
+                        instantReply(replyProxy, replyId, false, "no-io", null);
+                    } else {
+                        instantIo.execute(() -> {
+                            InstantStateStore.SaveResult r;
+                            try {
+                                r = instantStore.saveSnapshot(json, protectUnfetchedSplit);
+                            } catch (Throwable t) {
+                                r = new InstantStateStore.SaveResult(false, "io-error", 0, false);
+                            }
+                            final InstantStateStore.SaveResult fr = r;
+                            main.post(() -> {
+                                if (!fr.ok) {
+                                    instantReply(replyProxy, replyId, false, fr.error, null);
+                                    return;
+                                }
+                                Map<String, Object> extra = new LinkedHashMap<String, Object>();
+                                extra.put("seq", (long) fr.seq);
+                                extra.put("changed", Boolean.valueOf(fr.changed));
+                                instantReply(replyProxy, replyId, true, null, extra);
+                                if (fr.changed) evaluateHandoff(nowUptime());
+                            });
+                        });
+                    }
+                }
+            } else {
+                instantReply(proxy, id, false, "unknown-method", null);
+            }
+        } catch (Throwable ignored) {
+            instantReply(proxy, id, false, "error", null);
+        }
+    }
+
+    private void onInstantReady(String id, Map<String, Object> params, JavaScriptReplyProxy proxy) {
+        if (instantFailed) {
+            instantReply(proxy, id, false, "failed", null);
+            return;
+        }
+        if (!instantReadyFlag) {
+            instantReadyFlag = true;
+            long ms = metricSinceOrigin();
+            handoff.onInstantReady(instantStore == null ? 0 : instantStore.getPage());
+            runtime.noteInstantReady(ms);
+            metricsOnInstantReady(ms);
+            applyCurrentSystemBars();
+            maybeShowMetricsConsentPrompt();
+            startProbeLoop();
+        }
+        instantReply(proxy, id, true, null, null);
+        pushInstantStatus(runtime.getStatus());
+    }
+
+    private void onInstantRequestOpen(String kind, String appId, long clickAtUptime) {
+        if (instantFailed) return;
+        String a = appId == null ? "" : appId.trim();
+        if ("app".equals(kind)) {
+            if (a.isEmpty() || "pi.home.app".equals(a) || "roam.desktop.app".equals(a)) return;
+        } else {
+            kind = "coding";
+            a = "pi.coding.app";
+        }
+        if (metricsPromptView != null) { hideMetricsPrompt(); cancelMetricsPromptRetry(); }
+        handoff.requestOpen(kind, a, clickAtUptime);
+        if ("coding".equals(kind)) metricsOnCodingClick(clickAtUptime);
+        if (handoffDoneFlag) {
+            String[] action = handoff.takePendingAction();
+            if (action != null) executePiAction(action[0], action[1], nowUptime());
+        } else if (instantReadyFlag) {
+            if (!piProbeRunning) startProbeLoop();
+            evaluateHandoff(nowUptime());
+        }
+    }
+
+    private void onInstantCancelOpen() {
+        if ("coding".equals(handoff.pendingKind) && handoff.codingWaiting && handoff.codingClickAtUptime >= 0) {
+            long waited = Math.max(0L, nowUptime() - handoff.codingClickAtUptime);
+            if (!handoff.codingInputRecorded) metricsOnCodingAbandon(false, "stopped", waited);
+            if (!handoff.codingSendRecorded) metricsOnCodingAbandon(true, "stopped", waited);
+        }
+        handoff.cancelPending();
+    }
+
+    private void onPiCodingClickFromBridge() {
+        if (!handoffDoneFlag) return;
+        long now = nowUptime();
+        handoff.requestOpen("coding", "pi.coding.app", now);
+        handoff.pendingKind = null;
+        handoff.pendingAppId = null;
+        handoff.pendingClickAtUptime = -1L;
+        metricsOnCodingClick(now);
+        if (!piProbeRunning) startProbeLoop();
+    }
+
+    private void pushInstantStatus(StatusSnapshot s) {
+        if (instantView == null || instantFailed || handoffDoneFlag) return;
+        String ev = InstantPage.statusEventJson(s);
+        if (ev.equals(lastInstantStatusSent)) return;
+        lastInstantStatusSent = ev;
+        pushInstantEvent(ev);
+    }
+
+    private void pushInstantErrorEvent(String message) {
+        Map<String, Object> st = new LinkedHashMap<String, Object>();
+        st.put("phase", "error");
+        st.put("piReady", Boolean.FALSE);
+        st.put("failed", Boolean.TRUE);
+        st.put("extractPercent", 0L);
+        st.put("message", message == null || message.isEmpty() ? "Roam 页面没能打开" : message);
+        Map<String, Object> ev = new LinkedHashMap<String, Object>();
+        ev.put("event", "status");
+        ev.put("status", st);
+        String json = MiniJson.stringify(ev);
+        lastInstantStatusSent = json;
+        pushInstantEvent(json);
+    }
+
+    private void pushInstantEvent(String json) {
+        WebView iv = instantView;
+        if (iv == null || instantFailed) return;
+        try {
+            iv.evaluateJavascript(InstantScripts.instantReceiveCallJs(json), null);
+        } catch (Throwable ignored) {}
+    }
+
+    // ---- Pi probe / handoff loop ----
+
+    private void startProbeLoop() {
+        if (piProbeRunning || instantFailed || handoffDoneFlag && handoff.codingProbeDone()) return;
+        piProbeRunning = true;
+        final int seq = ++piProbeSeq;
+        main.post(() -> probeTick(seq));
+    }
+
+    private void stopProbeLoop() {
+        piProbeSeq++;
+        piProbeRunning = false;
+    }
+
+    private void scheduleNextProbe(final int seq) {
+        if (seq != piProbeSeq) return;
+        main.postDelayed(() -> probeTick(seq), PROBE_INTERVAL_MS);
+    }
+
+    private void pollPiSnapshotIfPending(long now) {
+        if (handoffDoneFlag || instantStore == null || instantIo == null) return;
+        if (!webPageReady || !instantStore.isPending()) return;
+        if (lastSnapshotPollUptime >= 0 && now - lastSnapshotPollUptime < 350L) return;
+        lastSnapshotPollUptime = now;
+        try {
+            if (!instantStore.snapshotChangedOnDisk()) return;
+            instantIo.execute(() -> {
+                boolean changed = false;
+                try { changed = instantStore.reloadFromPiSnapshot(); } catch (Throwable ignored) {}
+                if (changed) main.post(() -> { /* next probe re-evaluates with Pi-merged state */ });
+            });
+        } catch (Throwable ignored) {}
+    }
+
+    private void probeTick(final int seq) {
+        if (seq != piProbeSeq) return;
+        if (instantFailed) { piProbeRunning = false; return; }
+        if (handoffDoneFlag && handoff.codingProbeDone()) { piProbeRunning = false; return; }
+        pollPiSnapshotIfPending(nowUptime());
+        final WebView pi = webView;
+        if (pi == null || !webPageReady) {
+            scheduleNextProbe(seq);
+            return;
+        }
+        try {
+            pi.evaluateJavascript(InstantScripts.piProbeJs(), value -> main.post(() -> {
+                if (seq != piProbeSeq) return;
+                long now = nowUptime();
+                Object parsed = parseInnerJson(value);
+                if (parsed instanceof Map) handlePiProbeMap(parsed, now);
+                if (handoffDoneFlag) {
+                    if (!handoff.codingProbeDone()) scheduleNextProbe(seq);
+                    else piProbeRunning = false;
+                    return;
+                }
+                final WebView iv = instantView;
+                if (!instantReadyFlag || iv == null) {
+                    scheduleNextProbe(seq);
+                    return;
+                }
+                try {
+                    iv.evaluateJavascript(InstantScripts.instantProbeJs(), v2 -> main.post(() -> {
+                        if (seq != piProbeSeq) return;
+                        Object p2 = parseInnerJson(v2);
+                        if (p2 instanceof Map) {
+                            Map<?, ?> m2 = (Map<?, ?>) p2;
+                            boolean r = MiniJson.boolOf(m2.get("r"), true);
+                            boolean idle = MiniJson.boolOf(m2.get("idle"), true);
+                            boolean hd = MiniJson.boolOf(m2.get("hd"), false);
+                            int pg = Math.max(0, MiniJson.intOf(m2.get("page"), 0));
+                            handoff.onInstantProbe(r, idle && !hd, pg);
+                            if (r && pg != lastInstantPageSeen) {
+                                lastInstantPageSeen = pg;
+                                final int fp = pg;
+                                if (instantIo != null) instantIo.execute(() -> instantStore.setPage(fp));
+                            }
+                        }
+                        evaluateHandoff(nowUptime());
+                        if (handoffDoneFlag && !handoff.codingWaiting) {
+                            // handoff happened without coding action; stop after evaluating
+                            if (seq == piProbeSeq) {
+                                stopProbeLoop();
+                            }
+                            return;
+                        }
+                        scheduleNextProbe(seq);
+                    }));
+                } catch (Throwable t) {
+                    scheduleNextProbe(seq);
+                }
+            }));
+        } catch (Throwable t) {
+            scheduleNextProbe(seq);
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    private void handlePiProbeMap(Object parsed, long now) {
+        Map<String, Object> m = (Map<String, Object>) parsed;
+        boolean d = MiniJson.boolOf(m.get("d"), false);
+        boolean p = MiniJson.boolOf(m.get("p"), false);
+        String hash = strOf(m.get("h"));
+        int pg = Math.max(0, MiniJson.intOf(m.get("pg"), 0));
+        String v = strOf(m.get("v"));
+        if (!v.isEmpty()) {
+            try { piReportedVersion = Long.parseLong(v.trim()); } catch (NumberFormatException ignored) {}
+        }
+        String fp = instantStore == null ? null : instantStore.currentFingerprint();
+        boolean firstReady = handoff.observePi(now, d, p, hash, pg, fp);
+        if (firstReady && !piHomeReportedThisRun) {
+            piHomeReportedThisRun = true;
+            long piHomeMs = metricSinceOrigin();
+            runtime.noteDesktopInteractive();
+            runtime.notePiHomeReady(piHomeMs);
+            metricsOnPiHomeReady(piHomeMs);
+        }
+        if (handoff.codingWaiting) {
+            if (MiniJson.boolOf(m.get("inp"), false)) {
+                long ms = handoff.recordCodingInput(now);
+                if (ms >= 0) {
+                    runtime.noteCodingInput(ms);
+                    metricsOnCodingInput(ms, Math.max(0L, now - handoff.codingClickAtUptime));
+                }
+            }
+            if (MiniJson.boolOf(m.get("send"), false)) {
+                long ms = handoff.recordCodingSend(now);
+                if (ms >= 0) {
+                    runtime.noteCodingSend(ms);
+                    metricsOnCodingSend(ms);
+                }
+            }
+        }
+    }
+
+    private void evaluateHandoff(long now) {
+        if (instantFailed || handoffDoneFlag || !instantReadyFlag) return;
+        String fp = instantStore == null ? null : instantStore.currentFingerprint();
+        boolean pendingLocal = instantStore != null && instantStore.isPending();
+        if (pendingLocal && fp != null && !fp.equals(handoff.piStateHash)) {
+            // Pi may have merged our changed fields with other (agent/remote) fields; wait for the
+            // snapshot appliedSeq ack and adopt it so the handoff fingerprint can match. Safety timeout 3s.
+            boolean timedOut = handoff.piFirstReadyAtUptime >= 0
+                    && now - handoff.piFirstReadyAtUptime >= 3000L;
+            if (!timedOut) return;
+        }
+        if (!handoff.piHomeReady(fp, now)) return;
+        if (handoff.needsPageAlign(now, fp)) {
+            handoff.markPageAlign(now);
+            sendPiAlignPage(handoff.instantPage);
+        }
+        if (!handoff.pageAligned(now)) return;
+        if (handoff.pendingKind != null) {
+            doHandoff(true, now);
+        } else if (handoff.instantIdle && handoff.shouldHandoff(now, fp)) {
+            doHandoff(false, now);
+        }
+    }
+
+    private void sendPiAlignPage(int targetPage) {
+        WebView wv = webView;
+        if (wv == null) return;
+        try {
+            wv.evaluateJavascript(InstantScripts.alignPageJs(targetPage), null);
+        } catch (Throwable ignored) {}
+    }
+
+    private void doHandoff(boolean withAction, long now) {
+        if (handoffDoneFlag || instantFailed) return;
+        dismissMetricsPromptAndCancel();
+        String[] action = withAction ? handoff.takePendingAction() : null;
+        handoffDoneFlag = true;
+        handoff.markHandoffDone();
+        runtime.noteHandoff(metricSinceOrigin());
+        metricsOnHandoff(metricSinceOrigin());
+        Map<String, Object> ev = new LinkedHashMap<String, Object>();
+        ev.put("event", "handoff");
+        ev.put("ok", Boolean.TRUE);
+        ev.put("version", Long.valueOf(piReportedVersion));
+        pushInstantEvent(MiniJson.stringify(ev));
+        if (instantView != null) instantView.setVisibility(View.INVISIBLE);
+        if (webView != null) webView.setVisibility(View.VISIBLE);
+        webShown = true;
+        loadingLayer.setVisibility(View.GONE);
+        failureLayer.setVisibility(View.GONE);
+        lastWatchedPiPage = -1;
+        applyCurrentSystemBars();
+        if (webView != null) {
+            pushStatusToWeb();
+            injectHelperAndPush();
+        }
+        if (withAction && action != null) executePiAction(action[0], action[1], now);
+        startPiPageWatch();
+        if (!handoff.codingWaiting) {
+            stopProbeLoop();
+        } else if (!piProbeRunning) {
+            startProbeLoop();
+        }
+    }
+
+    private void executePiAction(String kind, String appId, long now) {
+        final WebView wv = webView;
+        if (wv == null) return;
+        if ("coding".equals(kind)) {
+            try {
+                wv.evaluateJavascript(InstantScripts.dockClickJs(), value -> main.post(() -> {
+                    if (!jsStringEquals(value, "ok")) fallbackOpenOnPi("pi.coding.app");
+                }));
+            } catch (Throwable t) {
+                fallbackOpenOnPi("pi.coding.app");
+            }
+        } else {
+            String id = appId == null ? "" : appId;
+            try {
+                wv.evaluateJavascript(InstantScripts.appClickJs(id),
+                        value -> main.post(() -> {
+                            if (!jsStringEquals(value, "ok")) fallbackOpenOnPi(id);
+                        }));
+            } catch (Throwable t) {
+                fallbackOpenOnPi(id);
+            }
+        }
+    }
+
+    private void fallbackOpenOnPi(String appId) {
+        WebView wv = webView;
+        if (wv == null) return;
+        try {
+            if ("pi.coding.app".equals(appId)) {
+                wv.evaluateJavascript(InstantScripts.codingFallbackJs(), null);
+            } else {
+                wv.evaluateJavascript(InstantScripts.appFallbackJs(appId), null);
+            }
+        } catch (Throwable ignored) {}
+    }
+
+    // ---- Pi page watch (page persistence after takeover) ----
+
+    private void startPiPageWatch() {
+        final int seq = ++pageWatchSeq;
+        main.postDelayed(() -> piPageWatchTick(seq), PI_PAGE_WATCH_MS);
+    }
+
+    private void stopPiPageWatch() {
+        pageWatchSeq++;
+    }
+
+    private void piPageWatchTick(final int seq) {
+        if (seq != pageWatchSeq) return;
+        final WebView wv = webView;
+        if (!handoffDoneFlag || wv == null || !webShown) return;
+        try {
+            wv.evaluateJavascript(InstantScripts.readPageJs(), value -> main.post(() -> {
+                if (seq != pageWatchSeq) return;
+                String s = jsStringValue(value);
+                if (s != null && !s.trim().isEmpty()) {
+                    try {
+                        int p = Integer.parseInt(s.trim());
+                        if (p >= 0 && p != lastWatchedPiPage) {
+                            lastWatchedPiPage = p;
+                            final int fp = Math.max(0, Math.min(11, p));
+                            if (instantIo != null) instantIo.execute(() -> instantStore.setPage(fp));
+                        }
+                    } catch (NumberFormatException ignored) {}
+                }
+                if (seq == pageWatchSeq && handoffDoneFlag && webShown) {
+                    main.postDelayed(() -> piPageWatchTick(seq), PI_PAGE_WATCH_MS);
+                }
+            }));
+        } catch (Throwable t) {
+            if (seq == pageWatchSeq && handoffDoneFlag && webShown) {
+                main.postDelayed(() -> piPageWatchTick(seq), PI_PAGE_WATCH_MS);
+            }
+        }
+    }
+
+    private void syncPiPageNow() {
+        final WebView wv = webView;
+        if (!handoffDoneFlag || wv == null || !webShown) return;
+        try {
+            wv.evaluateJavascript(InstantScripts.readPageJs(), value -> {
+                String s = jsStringValue(value);
+                if (s == null || s.trim().isEmpty()) return;
+                final int p;
+                try { p = Math.max(0, Math.min(11, Integer.parseInt(s.trim()))); }
+                catch (NumberFormatException e) { return; }
+                main.post(() -> {
+                    lastWatchedPiPage = p;
+                    if (instantIo != null) instantIo.execute(() -> instantStore.setPage(p));
+                });
+            });
+        } catch (Throwable ignored) {}
+    }
+
+    // ---- failure / fallback ----
+
+    private void fallBackToInstant(StatusSnapshot s) {
+        if (instantFailed || instantView == null) {
+            applyLegacyStatus(s);
+            return;
+        }
+        handoffDoneFlag = false;
+        webShown = false;
+        handoff.handoffDone = false;
+        handoff.resetPi();
+        handoff.cancelPending();
+        piHomeReportedThisRun = false;
+        stopProbeLoop();
+        stopPiPageWatch();
+        webLoaded = false;
+        webPageReady = false;
+        if (webView != null) webView.setVisibility(View.GONE);
+        loadingLayer.setVisibility(View.GONE);
+        failureLayer.setVisibility(View.GONE);
+        instantView.setVisibility(View.VISIBLE);
+        applyCurrentSystemBars();
+        pushInstantStatus(s);
+        scheduleMetricsPromptRetry(900L);
+        if (instantIo != null) {
+            instantIo.execute(() -> {
+                boolean changed = false;
+                try { changed = instantStore.reloadFromPiSnapshot(); } catch (Throwable ignored) {}
+                if (changed) {
+                    main.post(() -> {
+                        if (!handoffDoneFlag && !instantFailed && instantView != null) reloadInstantPage();
+                    });
+                }
+            });
+        }
+    }
+
+    private void onInstantFailed(String reason) {
+        if (instantFailed) return;
+        instantFailed = true;
+        instantReadyFlag = false;
+        handoffDoneFlag = false;
+        handoff.resetAll();
+        stopProbeLoop();
+        stopPiPageWatch();
+        metricsOnInstantFailed(metricSinceOrigin(), "timeout".equals(reason) ? "timeout" : "failed");
+        if (instantView != null) {
+            try { root.removeView(instantView); instantView.destroy(); } catch (Throwable ignored) {}
+            instantView = null;
+        }
+        webLoaded = false;
+        webPageReady = false;
+        webShown = false;
+        applyLegacyStatus(runtime.getStatus());
+    }
+
+    // ---- parse helpers ----
+
+    private static Object parseInnerJson(String raw) {
+        if (raw == null || raw.isEmpty() || "null".equals(raw)) return null;
+        try {
+            Object outer = MiniJson.parse(raw);
+            if (outer instanceof String) {
+                String inner = (String) outer;
+                if (inner.isEmpty()) return null;
+                return MiniJson.parse(inner);
+            }
+            if (outer instanceof Map) return outer;
+        } catch (Throwable ignored) {}
+        return null;
+    }
+
+    private static String jsStringValue(String raw) {
+        if (raw == null) return null;
+        try {
+            Object v = MiniJson.parse(raw);
+            if (v instanceof String) return (String) v;
+            if (v == null) return null;
+            return String.valueOf(v);
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private static boolean jsStringEquals(String raw, String expected) {
+        String s = jsStringValue(raw);
+        return expected.equals(s);
+    }
+
+    private static String strOf(Object v) {
+        return v instanceof String ? (String) v : "";
+    }
+
+    // ---- startup metrics (anonymous, opt-in via consent; default unset = zero network) ----
+
+    private String metricKind() {
+        try {
+            String k = runtime.currentStartupKind();
+            if (k != null && !StartupTrace.KIND_UNKNOWN.equals(k)) return k;
+        } catch (Throwable ignored) {}
+        return hotResumeStart ? StartupTrace.KIND_HOT_RESUME : StartupTrace.KIND_UNKNOWN;
+    }
+
+    private StartupMetricsClient.Stages baseMetricStages() {
+        StartupMetricsClient.Stages st = new StartupMetricsClient.Stages();
+        try {
+            StartupTrace t = runtime.snapshotStartupTrace();
+            st.preflightMs = t.preflightMs;
+            st.extractMs = t.extractMs;
+            st.cleanupMs = t.cleanupMs;
+            st.envSyncMs = t.envSyncMs;
+            st.spawnMs = t.spawnMs;
+            st.httpMs = t.httpMs;
+            st.webMs = t.webMs;
+            st.piExtractMs = t.piExtractMs;
+            st.piBackupMs = t.piBackupMs;
+            st.piApplyMs = t.piApplyMs;
+        } catch (Throwable ignored) {}
+        return st;
+    }
+
+    private void metricsOnInstantReady(long ms) {
+        if (metricsClient == null || instantMetricRecorded) return;
+        instantMetricRecorded = true;
+        StartupMetricsClient.Stages st = new StartupMetricsClient.Stages();
+        st.instantMs = ms;
+        st.waitedMs = ms;
+        try { metricsClient.recordEventAsync(StartupMetricsClient.METRIC_INSTANT, metricKind(), "ok", st); }
+        catch (Throwable ignored) {}
+    }
+
+    private void metricsOnInstantFailed(long waitedMs, String result) {
+        if (metricsClient == null || instantMetricRecorded) return;
+        instantMetricRecorded = true;
+        StartupMetricsClient.Stages st = new StartupMetricsClient.Stages();
+        st.waitedMs = Math.max(0L, waitedMs);
+        try {
+            metricsClient.recordEventNow(StartupMetricsClient.METRIC_INSTANT, metricKind(),
+                    "timeout".equals(result) ? "timeout" : "failed", st);
+        } catch (Throwable ignored) {}
+    }
+
+    private void metricsOnPiHomeReady(long piHomeMs) {
+        measurePiHomeMs = piHomeMs;
+        recordLegacyStartupMetric("interactive");
+    }
+
+    private void metricsOnHandoff(long handoffMs) {
+        measureHandoffMs = handoffMs;
+        recordPiHomeOkMetric(handoffMs);
+    }
+
+    private void recordPiHomeOkMetric(long handoffMsOrNeg) {
+        if (metricsClient == null || piHomeMetricRecorded || measurePiHomeMs < 0) return;
+        piHomeMetricRecorded = true;
+        StartupMetricsClient.Stages st = baseMetricStages();
+        st.piHomeMs = measurePiHomeMs;
+        st.handoffMs = handoffMsOrNeg;
+        st.waitedMs = Math.max(measurePiHomeMs, handoffMsOrNeg >= 0 ? handoffMsOrNeg : measurePiHomeMs);
+        try { metricsClient.recordEventAsync(StartupMetricsClient.METRIC_PI_HOME, metricKind(), "ok", st); }
+        catch (Throwable ignored) {}
+    }
+
+    private void metricsOnPiFailure(StatusSnapshot s) {
+        if (metricsClient == null) return;
+        boolean failed = s.phase == StatusSnapshot.Phase.ERROR
+                || (s.phase == StatusSnapshot.Phase.DEGRADED && s.errorCode != null);
+        boolean stopped = s.phase == StatusSnapshot.Phase.DEGRADED && s.errorCode == null;
+        if (!failed && !stopped) return;
+        String result = stopped ? "stopped"
+                : ("STARTUP_TIMEOUT".equals(s.errorCode) ? "timeout" : "failed");
+        if (!piHomeMetricRecorded && measurePiHomeMs < 0) {
+            piHomeMetricRecorded = true;
+            StartupMetricsClient.Stages st = baseMetricStages();
+            st.piHomeMs = -1L;
+            st.handoffMs = -1L;
+            st.waitedMs = metricSinceOrigin();
+            try { metricsClient.recordEventNow(StartupMetricsClient.METRIC_PI_HOME, metricKind(), result, st); }
+            catch (Throwable ignored) {}
+        }
+        if ("failed".equals(result) || "timeout".equals(result)) {
+            abortCodingMetrics(result);
+            recordLegacyStartupMetric(result);
+        } else {
+            abortCodingMetrics("stopped");
+            recordLegacyStartupMetric("stopped");
+        }
+    }
+
+    private void recordLegacyStartupMetric(String result) {
+        if (metricsClient == null || startupMetricRecorded) return;
+        startupMetricRecorded = true;
+        try { metricsClient.recordStartupAsync(runtime.snapshotStartupTrace(), result); }
+        catch (Throwable ignored) {}
+    }
+
+    private void metricsOnCodingClick(long clickAtUptime) {
+        if (codingInputPending || codingSendPending) {
+            long w = codingClickAtUptime < 0 ? 0L : Math.max(0L, nowUptime() - codingClickAtUptime);
+            if (codingInputPending) recordCodingEventNow(false, "incomplete", w);
+            if (codingSendPending) recordCodingEventNow(true, "incomplete", w);
+        }
+        codingInputPending = true;
+        codingSendPending = true;
+        codingClickAtUptime = clickAtUptime;
+    }
+
+    private void metricsOnCodingInput(long inputMs, long waitedMs) {
+        if (metricsClient == null || !codingInputPending) return;
+        codingInputPending = false;
+        StartupMetricsClient.Stages st = new StartupMetricsClient.Stages();
+        st.codingInputMs = inputMs;
+        st.waitedMs = Math.max(inputMs, waitedMs);
+        try { metricsClient.recordEventAsync(StartupMetricsClient.METRIC_CODING_INPUT, metricKind(), "ok", st); }
+        catch (Throwable ignored) {}
+    }
+
+    private void metricsOnCodingSend(long sendMs) {
+        if (metricsClient == null || !codingSendPending) return;
+        codingSendPending = false;
+        StartupMetricsClient.Stages st = new StartupMetricsClient.Stages();
+        st.codingSendMs = sendMs;
+        st.waitedMs = sendMs;
+        try { metricsClient.recordEventAsync(StartupMetricsClient.METRIC_CODING_SEND, metricKind(), "ok", st); }
+        catch (Throwable ignored) {}
+    }
+
+    private void metricsOnCodingAbandon(boolean send, String result, long waitedMs) {
+        if (send) { if (codingSendPending) recordCodingEventNow(true, result, waitedMs); }
+        else if (codingInputPending) recordCodingEventNow(false, result, waitedMs);
+    }
+
+    private void recordCodingEventNow(boolean send, String result, long waitedMs) {
+        if (metricsClient == null) return;
+        if (send) codingSendPending = false; else codingInputPending = false;
+        StartupMetricsClient.Stages st = new StartupMetricsClient.Stages();
+        if (send) st.codingSendMs = -1L; else st.codingInputMs = -1L;
+        st.waitedMs = Math.max(0L, waitedMs);
+        try {
+            metricsClient.recordEventNow(send ? StartupMetricsClient.METRIC_CODING_SEND
+                    : StartupMetricsClient.METRIC_CODING_INPUT, metricKind(),
+                    "ok".equals(result) ? "incomplete" : result, st);
+        } catch (Throwable ignored) {}
+    }
+
+    private void abortCodingMetrics(String result) {
+        long w = codingClickAtUptime < 0 ? 0L : Math.max(0L, nowUptime() - codingClickAtUptime);
+        if (codingInputPending) recordCodingEventNow(false, result, w);
+        if (codingSendPending) recordCodingEventNow(true, result, w);
+    }
+
+    private void onStopMetricsHooks() {
+        if (metricsClient == null) return;
+        try {
+            long waited = metricSinceOrigin();
+            if (!piHomeMetricRecorded && measurePiHomeMs >= 0) {
+                // Pi real Home was ready (goal achieved) but the shell had not swapped yet.
+                recordPiHomeOkMetric(-1L);
+            } else if (!piHomeMetricRecorded) {
+                piHomeMetricRecorded = true;
+                StartupMetricsClient.Stages st = baseMetricStages();
+                st.piHomeMs = -1L;
+                st.handoffMs = -1L;
+                st.waitedMs = waited;
+                metricsClient.recordEventNow(StartupMetricsClient.METRIC_PI_HOME, metricKind(), "incomplete", st);
+            }
+            if (!startupMetricRecorded && measurePiHomeMs < 0) {
+                recordLegacyStartupMetric("stopped");
+            }
+            long w = codingClickAtUptime < 0 ? 0L : Math.max(0L, nowUptime() - codingClickAtUptime);
+            if (codingInputPending) recordCodingEventNow(false, "stopped", w);
+            if (codingSendPending) recordCodingEventNow(true, "stopped", w);
+        } catch (Throwable ignored) {}
+    }
+
+    private void onDestroyMetricsHooks() {
+        onStopMetricsHooks();
+        try { if (metricsClient != null) metricsClient.close(); } catch (Throwable ignored) {}
     }
 
     private void startRuntimeService() {
@@ -710,7 +2128,75 @@ public class MainActivity extends Activity {
         applyCurrentSystemBars();
     }
 
+    private boolean instantActive() {
+        return !instantFailed && instantView != null;
+    }
+
     private void applyStatus(StatusSnapshot s) {
+        if (s == null) return;
+        pushInstantStatus(s);
+        if (!instantActive()) {
+            applyLegacyStatus(s);
+            return;
+        }
+        if (handoffDoneFlag) {
+            if (s.phase == StatusSnapshot.Phase.READY) {
+                if (webView != null && webShown) pushStatusToWeb();
+                return;
+            }
+            // Pi stopped/failed after takeover: reveal the local desktop again.
+            fallBackToInstant(s);
+        }
+        if (s.phase == StatusSnapshot.Phase.READY) {
+            if (pageFailed) {
+                pushInstantErrorEvent(lastWebError == null ? "Roam 页面没能打开" : lastWebError);
+                return;
+            }
+            ensureWebView(s.port);
+            if (webView == null) return;
+            boolean newStart = s.startedAtMs != loadedForStart;
+            if (newStart) {
+                webPageReady = false;
+                pageSignedOutSeen = false;
+                renderFailureCount = 0;
+                lastWebError = null;
+                pageFailed = false;
+                handoff.resetPi();
+                piHomeReportedThisRun = false;
+                piReportedVersion = 0L;
+            }
+            String owner = runtime.getOwnerUrlInternal();
+            boolean signedInOnce = prefs.getBoolean(PREF_SIGNED_IN, false);
+            boolean canUseOwner = owner != null && ownerLinkTriedStartedAt != s.startedAtMs
+                    && (!signedInOnce || pageSignedOutSeen);
+            if (!webLoaded || newStart || canUseOwner) {
+                loadPiRoamPage();
+            }
+            if (webView != null) webView.setVisibility(View.VISIBLE);
+            if (webPageReady && !piProbeRunning) startProbeLoop();
+            return;
+        }
+        webLoaded = false;
+        webPageReady = false;
+        webShown = false;
+        stopProbeLoop();
+        if (instantView != null) instantView.setVisibility(View.VISIBLE);
+        if (s.phase == StatusSnapshot.Phase.PROOT_STARTING && s.port > 0) {
+            // Warm the Pi WebView under the opaque instant desktop so its first real paint is ready.
+            if (webView == null || webViewPort != s.port) ensureWebView(s.port);
+            if (webView != null) webView.setVisibility(View.VISIBLE);
+        } else if (webView != null) {
+            webView.setVisibility(View.GONE);
+        }
+        if (s.phase == StatusSnapshot.Phase.ERROR || s.phase == StatusSnapshot.Phase.DEGRADED) {
+            handoff.resetPi();
+            piHomeReportedThisRun = false;
+            metricsOnPiFailure(s);
+        }
+    }
+
+    private void applyLegacyStatus(StatusSnapshot s) {
+
         if (s == null) return;
         if (s.phase == StatusSnapshot.Phase.READY) {
             if (pageFailed) {
@@ -776,7 +2262,7 @@ public class MainActivity extends Activity {
             if (webView != null) webView.setVisibility(View.INVISIBLE);
         }
         showLoading(s);
-    }
+        }
 
     private void onRetryPressed() {
         StatusSnapshot s = runtime.getStatus();
@@ -811,6 +2297,13 @@ public class MainActivity extends Activity {
         pageFailed = true;
         lastWebError = message;
         webPageReady = false;
+        if (instantActive()) {
+            if (handoffDoneFlag) {
+                fallBackToInstant(runtime.getStatus());
+            }
+            pushInstantErrorEvent(message == null ? "Roam 页面没能打开" : message);
+            return;
+        }
         webShown = false;
         showFailure("Roam 页面没能打开",
                 message == null ? "页面加载失败" : message, "重新打开", runtime.getStatus());
@@ -850,6 +2343,7 @@ public class MainActivity extends Activity {
 
     private void openLocalWebApp(Uri uri) {
         if (uri == null || !webShown || webView == null) return;
+        dismissMetricsPromptAndCancel();
         String origin = LocalWebPolicy.registeredOriginOrNull(uri.toString());
         if (origin == null || localWebRegistry == null
                 || !localWebRegistry.isOpenableOrigin(origin)) {
@@ -1086,7 +2580,9 @@ public class MainActivity extends Activity {
             } catch (Throwable ignored) {}
         }
 
-        root.addView(wv);
+        // Keep the Pi WebView at the bottom of the stack so the opaque instant
+        // desktop can cover it while it renders its real first paint.
+        root.addView(wv, 0);
         webView = wv;
         if (localWebApp != null) {
             try { localWebApp.bringToFront(); } catch (Throwable ignored) {}
@@ -1213,7 +2709,7 @@ public class MainActivity extends Activity {
         // Pi's own localStorage sign-in marker to avoid reloading the owner
         // link on every already-signed-in launch.
         view.evaluateJavascript(
-                "(function(){try{return !!(window.localStorage&&window.localStorage.getItem('pi.sign-in'));}catch(e){return false;}})()",
+                InstantScripts.signInMarkerJs(),
                 value -> main.post(() -> {
                     if (view != webView) return;
                     boolean signedIn = "true".equals(value) || "\"true\"".equals(value);
@@ -1240,23 +2736,26 @@ public class MainActivity extends Activity {
         renderFailureCount = 0;
         webPageReady = true;
         applySafeAreaToPage();
-        showWeb();
         runtime.noteWebShown();
         injectHelperAndPush();
         view.postDelayed(() -> {
             if (webView == view && webShown) injectHelperAndPush();
         }, 900);
+        if (instantActive()) {
+            // Real Pi Home stays hidden under the instant desktop until its
+            // rendered state matches the local state (or the grace elapses).
+            if (!handoffDoneFlag) {
+                if (webView != null) webView.setVisibility(View.VISIBLE);
+                startProbeLoop();
+            } else {
+                showWeb();
+            }
+            return;
+        }
+        showWeb();
         beginDesktopProbe();
     }
 
-    private static final String DESKTOP_READY_JS =
-            "(function(){try{"
-            + "var h=document.documentElement;"
-            + "if(h&&h.getAttribute('data-roam-desktop')==='ready')return true;"
-            + "if(document.querySelector('[data-roam-desktop=\"ready\"]'))return true;"
-            + "var l=document.querySelector('[data-roam-launcher]');"
-            + "if(l&&l.getAttribute('data-ready')==='true')return true;"
-            + "return false;}catch(e){return false;}})()";
 
     /** Observe when the loaded local page really shows the native desktop. */
     private void beginDesktopProbe() {
@@ -1273,7 +2772,7 @@ public class MainActivity extends Activity {
         final WebView view = webView;
         if (view == null || !webShown) return;
         try {
-            view.evaluateJavascript(DESKTOP_READY_JS, value -> main.post(() -> {
+            view.evaluateJavascript(InstantScripts.desktopReadyJs(), value -> main.post(() -> {
                 if (seq != interactiveProbeSeq || view != webView || !webShown
                         || desktopInteractiveReported) return;
                 if ("true".equals(value) || "\"true\"".equals(value)) {
@@ -1323,6 +2822,28 @@ public class MainActivity extends Activity {
                     replyProxy.postMessage("{\"id\":" + JsonUtil.escape(id)
                             + ",\"ok\":false,\"error\":\"invalid-icon\"}");
                 }
+            } else if ("getStartupMetricsSettings".equals(method)) {
+                String consent = metricsClient == null ? StartupMetricsClient.CONSENT_UNSET
+                        : metricsClient.getConsentState();
+                boolean enabled = metricsClient != null && metricsClient.isConsentGranted();
+                int pending = metricsClient == null ? 0 : metricsClient.pendingCount();
+                replyProxy.postMessage("{\"id\":" + JsonUtil.escape(id) + ",\"ok\":true,\"enabled\":"
+                        + enabled + ",\"consent\":\"" + consent + "\",\"pending\":" + pending + "}");
+            } else if ("setStartupMetricsConsent".equals(method)) {
+                JSONObject params = req.optJSONObject("params");
+                boolean enabled = params != null && params.optBoolean("enabled", false);
+                boolean ok = metricsClient != null && metricsClient.setConsent(enabled);
+                dismissMetricsPromptAndCancel();
+                String consent = metricsClient == null ? StartupMetricsClient.CONSENT_UNSET
+                        : metricsClient.getConsentState();
+                int pending = metricsClient == null ? 0 : metricsClient.pendingCount();
+                replyProxy.postMessage("{\"id\":" + JsonUtil.escape(id) + ",\"ok\":"
+                        + (ok && enabled == metricsClient.isConsentGranted()) + ",\"enabled\":"
+                        + (metricsClient != null && metricsClient.isConsentGranted())
+                        + ",\"consent\":\"" + consent + "\",\"pending\":" + pending + "}");
+            } else if ("codingClick".equals(method)) {
+                main.post(this::onPiCodingClickFromBridge);
+                replyProxy.postMessage("{\"id\":" + JsonUtil.escape(id) + ",\"ok\":true}");
             } else if ("setSystemBars".equals(method)) {
                 // Readability hint from the trusted Pi page only (origin and
                 // main frame were already checked above). Never grants any
@@ -1355,7 +2876,7 @@ public class MainActivity extends Activity {
         if (webView == null) return;
         if (!isCurrentPiPage(webView)) return;
         applySafeAreaToPage();
-        try { webView.evaluateJavascript(HELPER_JS, null); } catch (Throwable ignored) {}
+        try { webView.evaluateJavascript(InstantScripts.helperJs(), null); } catch (Throwable ignored) {}
         try { webView.evaluateJavascript(LocalWebScripts.BARS_PROBE_JS, null); } catch (Throwable ignored) {}
         pushStatusToWeb();
     }
@@ -1364,11 +2885,8 @@ public class MainActivity extends Activity {
         if (webView == null || !webShown) return;
         if (!isCurrentPiPage(webView)) return;
         String json = runtime.getStatus().toBridgeJson();
-        String js = "(function(){var s=" + json + ";window.__ROAM_STATUS__=s;"
-                + "try{window.dispatchEvent(new CustomEvent('roamstatus',{detail:s}));}catch(e){}"
-                + "})();";
         try {
-            webView.evaluateJavascript(js, null);
+            webView.evaluateJavascript(InstantScripts.statusPushJs(json), null);
         } catch (Throwable ignored) {}
     }
 
@@ -1436,6 +2954,11 @@ public class MainActivity extends Activity {
 
     @Override
     public void onBackPressed() {
+        if (instantActive() && !handoffDoneFlag && instantView != null
+                && instantView.getVisibility() == View.VISIBLE) {
+            handleInstantBack();
+            return;
+        }
         if (localWebApp != null) {
             // Back stays inside the independent local app first (its own
             // history), then closes it and reveals the preserved Pi page.
@@ -1466,12 +2989,7 @@ public class MainActivity extends Activity {
         main.postDelayed(fallback, 600);
         try {
             webView.evaluateJavascript(
-                    "(function(){try{"
-                    + "if(window.RoamHome&&typeof window.RoamHome.handleBack==='function'&&window.RoamHome.handleBack())return true;"
-                    + "if(window.RoamDesktop&&typeof window.RoamDesktop.handleBack==='function'&&window.RoamDesktop.handleBack())return true;"
-                    + "var sheet=document.querySelector('.rl-sheet-layer,[data-rl-sheet],[data-roam-sheet]:not([data-roam-sheet=\"closed\"])');"
-                    + "if(sheet){window.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}));return true;}"
-                    + "return false;}catch(e){return false;}})()",
+                    InstantScripts.piBackJs(),
                     value -> main.post(() -> {
                         if (done[0]) return;
                         done[0] = true;
@@ -1493,6 +3011,32 @@ public class MainActivity extends Activity {
         }
     }
 
+    private void handleInstantBack() {
+        if (backInFlight) return;
+        backInFlight = true;
+        final WebView iv = instantView;
+        if (iv == null) { backInFlight = false; moveTaskToBack(true); return; }
+        final boolean[] done = {false};
+        final Runnable fallback = () -> {
+            if (done[0]) return;
+            done[0] = true;
+            backInFlight = false;
+            moveTaskToBack(true);
+        };
+        main.postDelayed(fallback, 450);
+        try {
+            iv.evaluateJavascript(InstantScripts.instantBackJs(), value -> main.post(() -> {
+                if (done[0]) return;
+                done[0] = true;
+                backInFlight = false;
+                boolean handled = "true".equals(value) || "\"true\"".equals(value);
+                if (!handled) moveTaskToBack(true);
+            }));
+        } catch (Throwable t) {
+            main.post(fallback);
+        }
+    }
+
     @Override
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
@@ -1506,7 +3050,11 @@ public class MainActivity extends Activity {
         applyStatus(runtime.getStatus());
         if (hotReady && webShown && webPageReady && webView != null) {
             runtime.noteWebShown();
-            beginDesktopProbe();
+            if (instantActive()) {
+                if (!handoffDoneFlag) startProbeLoop();
+            } else {
+                beginDesktopProbe();
+            }
         }
     }
 
@@ -1526,16 +3074,27 @@ public class MainActivity extends Activity {
                 && webShown && webPageReady && webView != null) {
             runtime.beginHotResume();
             runtime.noteWebShown();
-            beginDesktopProbe();
+            if (instantActive()) {
+                if (!handoffDoneFlag) startProbeLoop();
+            } else {
+                beginDesktopProbe();
+            }
         }
     }
 
     @Override
     protected void onPause() {
         super.onPause();
+        syncPiPageNow();
         // Flush cookies (Pi sign-in and local app sessions) so login state
         // survives background/restart.
         try { CookieManager.getInstance().flush(); } catch (Throwable ignored) {}
+    }
+
+    @Override
+    protected void onStop() {
+        super.onStop();
+        onStopMetricsHooks();
     }
 
     @Override
@@ -1552,6 +3111,10 @@ public class MainActivity extends Activity {
         super.onConfigurationChanged(newConfig);
         if (root != null) root.requestApplyInsets();
         applyCurrentSystemBars();
+        if (metricsPromptView != null) {
+            hideMetricsPrompt();
+            scheduleMetricsPromptRetry(400L);
+        }
     }
 
     @Override
@@ -1577,6 +3140,20 @@ public class MainActivity extends Activity {
             } catch (Throwable ignored) {}
             webView = null;
         }
+        stopProbeLoop();
+        stopPiPageWatch();
+        if (instantView != null) {
+            try {
+                root.removeView(instantView);
+                instantView.destroy();
+            } catch (Throwable ignored) {}
+            instantView = null;
+        }
+        if (instantIo != null) {
+            try { instantIo.shutdownNow(); } catch (Throwable ignored) {}
+        }
+        dismissMetricsPromptAndCancel();
+        onDestroyMetricsHooks();
         try { CookieManager.getInstance().flush(); } catch (Throwable ignored) {}
         super.onDestroy();
     }

@@ -1,0 +1,164 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+<meta name="theme-color" content="#0b0f16">
+<link rel="icon" href="data:,">
+<title>Roam</title>
+<!--ROAM_INSTANT_BOOT_SLOT-->
+<script>
+/* Fast boot bootstrap: runs before the main bundle is compiled. Supports the inert template boot channel
+   (Android collaboration) as well as the legacy window.__ROAM_INSTANT_BOOT__ script, then starts an async
+   decode of a custom wallpaper so Launcher's first frame does not wait for image decode alone. */
+(function () {
+  try {
+    var g = window.__ROAM_INSTANT_BOOT__;
+    var t = document.getElementById("roam-instant-boot");
+    if ((g === undefined || g === null) && t) {
+      var txt = t instanceof HTMLTemplateElement ? (t.content.textContent || "") : (t.textContent || "");
+      if (txt) { g = JSON.parse(txt); window.__ROAM_INSTANT_BOOT__ = g; }
+      if (t.parentNode) t.parentNode.removeChild(t);
+    }
+    if (!g || typeof g !== "object") return;
+    var d = g.desktop;
+    if (d && d.state && d.state.wallpaper && d.state.wallpaper.kind === "custom") {
+      var wp = d.state.wallpaper;
+      var id = typeof d.wallpaperElementId === "string" ? d.wallpaperElementId : "roam-instant-wallpaper";
+      var w = document.getElementById(id);
+      if (w) {
+        var wt = w instanceof HTMLTemplateElement ? (w.content.textContent || "") : (w.textContent || "");
+        if (!wp.dataUrl && wt) wp.dataUrl = wt;
+        if (w.parentNode) w.parentNode.removeChild(w);
+      }
+      // Same-origin local wallpaper URL channel (Android collaboration): original data URL is served at
+      // /wallpaper.dataurl instead of being injected into multi-MB HTML. Fetch synchronously here so the
+      // Launcher still receives the exact original data URL and paints it on the real first frame.
+      if ((typeof wp.dataUrl !== "string" || wp.dataUrl.length === 0)) {
+        var wsrc = typeof d.wallpaperUrl === "string" ? d.wallpaperUrl : (typeof wp.sourceUrl === "string" ? wp.sourceUrl : null);
+        if (wsrc) {
+          try {
+            var resolved = new URL(wsrc, location.href).href;
+            var sameOrigin = false;
+            if (location.protocol === "http:" || location.protocol === "https:") {
+              sameOrigin = resolved.indexOf(location.origin + "/") === 0 || resolved === location.origin;
+            } else if (location.protocol === "file:") {
+              sameOrigin = resolved.indexOf("file:") === 0;
+            }
+            if (sameOrigin) {
+              var fx = new XMLHttpRequest();
+              fx.open("GET", wsrc, false);
+              try { fx.send(null); } catch (e) {}
+              var ft = (fx.status === 200 || fx.status === 0) ? (fx.responseText || "") : "";
+              var lenOk = typeof d.wallpaperLength !== "number" || d.wallpaperLength === ft.length;
+              if (ft.lastIndexOf("data:image/", 0) === 0 && ft.length <= 4000000 && lenOk) {
+                wp.dataUrl = ft;
+                try { delete d.wallpaperUrl; } catch (e2) {}
+                try { delete wp.sourceUrl; } catch (e3) {}
+                try { delete d.wallpaperLength; } catch (e4) {}
+              } else {
+                window.__roamInstantWallpaperError = "invalid-response";
+              }
+            } else {
+              window.__roamInstantWallpaperError = "cross-origin-url";
+            }
+          } catch (e) {
+            window.__roamInstantWallpaperError = "fetch-failed";
+          }
+        } else {
+          window.__roamInstantWallpaperError = "missing-url";
+        }
+      }
+      var url = wp.dataUrl;
+      if (typeof url === "string" && url.lastIndexOf("data:", 0) === 0) {
+        var im = document.createElement("img");
+        im.decoding = "async";
+        im.setAttribute("data-roam-instant-preload", "");
+        im.src = url;
+        im.style.cssText = "position:fixed;width:1px;height:1px;opacity:.01;pointer-events:none;left:0;top:0";
+        (document.body || document.documentElement).appendChild(im);
+        try { if (im.decode) im.decode().catch(function () {}); } catch (e) {}
+        window.__roamInstantPreloadImg = im;
+        window.__roamInstantPreloaded = true;
+      }
+    }
+  } catch (e) {}
+})();
+</script>
+<style id="ri-coast-var">__ROAM_COAST_STYLE__</style>
+<style>
+  html, body { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden; background: #0b0f16; overscroll-behavior: none; -webkit-text-size-adjust: 100%; }
+  #root { width: 100%; height: 100%; }
+  /* Fallback for WebViews without dvh support; the Launcher's own adopted stylesheet still wins when 100dvh is valid. */
+  .roam-launcher { height: 100vh; height: 100dvh; }
+  [hidden] { display: none !important; }
+
+  /* ---------- Handoff panel (CONTRACT.md §3.4): light Dock-origin sheet, Pi themeColor, 28px top corners ---------- */
+  .ri-handoff-layer {
+    position: fixed; inset: 0; z-index: 80; background: transparent; pointer-events: auto;
+    font-family: "Noto Sans CJK SC", "Noto Sans SC", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Source Han Sans SC", sans-serif;
+    -webkit-tap-highlight-color: transparent;
+  }
+  .ri-handoff {
+    position: absolute; left: 0; right: 0; bottom: 0;
+    box-sizing: border-box;
+    display: flex; flex-direction: column; gap: 10px;
+    padding: 10px 18px calc(20px + var(--roam-safe-bottom, env(safe-area-inset-bottom, 0px)));
+    border-radius: 28px 28px 0 0;
+    background: var(--roam-theme-color-light, hsl(203 58% 91%));
+    color: #17181b;
+    -webkit-user-select: none; user-select: none;
+    touch-action: manipulation;
+  }
+  .ri-handoff *, .ri-handoff *::before, .ri-handoff *::after { box-sizing: border-box; }
+  .ri-handoff-grip { width: 34px; height: 4px; margin: 0 auto 2px; border-radius: 999px; background: rgba(23, 24, 27, .14); flex: none; }
+  .ri-handoff-head { display: flex; align-items: center; gap: 12px; min-width: 0; }
+  .ri-handoff-tile { flex: none; width: 46px; height: 46px; display: grid; place-items: center; --rl-icon: 46px; }
+  .ri-handoff-tile .rl-tile { width: 46px; height: 46px; }
+  .ri-handoff-fallback {
+    width: 46px; height: 46px; border-radius: 29%; display: grid; place-items: center;
+    background: linear-gradient(160deg, #fbf3dd 0%, #e7ebd2 100%); color: #1d4234; font-weight: 800; font-size: 18px; line-height: 1;
+  }
+  .ri-handoff-titles { min-width: 0; flex: 1; display: flex; flex-direction: column; gap: 3px; }
+  .ri-handoff-app { font-size: 18px; font-weight: 800; line-height: 1.25; letter-spacing: .2px; color: #17181b; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .ri-handoff-status { font-size: 13px; line-height: 1.45; color: #454b56; min-height: 19px; overflow-wrap: anywhere; }
+  .ri-handoff-progress { height: 4px; border-radius: 999px; background: rgba(23, 24, 27, .1); overflow: hidden; flex: none; }
+  .ri-handoff-progress i { display: block; height: 100%; width: 0; border-radius: 999px; background: var(--roam-theme-color-accent, hsl(203 62% 44%)); transition: width .28s cubic-bezier(.2, .86, .24, 1); }
+  .ri-handoff-actions { display: flex; align-items: center; justify-content: flex-end; gap: 8px; margin-top: 2px; }
+  .ri-handoff button, .ri-failure button {
+    appearance: none; border: 0; margin: 0; padding: 0 16px; height: 42px; border-radius: 999px;
+    font-family: inherit; font-size: 14px; font-weight: 700; line-height: 1; cursor: pointer;
+    touch-action: manipulation; -webkit-tap-highlight-color: transparent;
+  }
+  .ri-handoff button:active, .ri-failure button:active { transform: scale(.97); }
+  .ri-btn-cancel, .ri-btn-ghost { background: rgba(23, 24, 27, .08); color: #30343c; }
+  .ri-btn-primary { background: var(--roam-theme-color-accent, hsl(203 62% 44%)); color: #ffffff; }
+  .ri-handoff button:focus-visible, .ri-failure button:focus-visible { outline: 2.5px solid var(--roam-theme-color-accent, hsl(203 62% 44%)); outline-offset: 2px; }
+
+  /* ---------- Non-blocking failure banner (§1.7): desktop stays usable ---------- */
+  .ri-failure {
+    position: fixed; left: 12px; right: 12px; bottom: calc(86px + var(--roam-safe-bottom, env(safe-area-inset-bottom, 0px)));
+    margin: 0 auto; max-width: 360px; z-index: 70; box-sizing: border-box;
+    display: flex; align-items: center; gap: 8px; padding: 8px 10px 8px 14px;
+    border-radius: 20px; background: var(--roam-theme-color-light, hsl(203 58% 91%)); color: #17181b;
+    font-family: "Noto Sans CJK SC", "Noto Sans SC", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Source Han Sans SC", sans-serif;
+    font-size: 12.5px; line-height: 1.35; pointer-events: none;
+    -webkit-user-select: none; user-select: none; -webkit-tap-highlight-color: transparent;
+  }
+  .ri-failure-text { flex: 1; min-width: 0; font-weight: 600; }
+  .ri-failure button { pointer-events: auto; flex: none; height: 34px; padding: 0 12px; font-size: 12.5px; }
+  .ri-failure[hidden] { display: none !important; }
+
+  @media (max-width: 340px) {
+    .ri-handoff { padding-left: 14px; padding-right: 14px; }
+    .ri-handoff button { padding: 0 12px; }
+    .ri-failure { left: 8px; right: 8px; }
+  }
+</style>
+</head>
+<body>
+<div id="root"></div>
+<!--ROAM_INSTANT_ASSET_BLOCKS-->
+<script>__ROAM_LAUNCHER_JS__</script>
+</body>
+</html>

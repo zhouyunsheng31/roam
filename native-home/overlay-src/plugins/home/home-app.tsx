@@ -35,8 +35,9 @@ import {
 	type ObservedApps,
 	type PublicWallpaper,
 	SettingsApp,
+	type ThemeColor,
 } from "./contract.ts";
-import { AVATAR_SRC, Launcher } from "./launcher/index.tsx";
+import { AVATAR_SRC, Launcher, needsStateMigration, reconcilePages } from "./launcher/index.tsx";
 import type {
 	AiStatus,
 	AvatarId,
@@ -45,11 +46,12 @@ import type {
 	LauncherState,
 	LauncherStore,
 } from "./launcher/types.ts";
+import { desktopStateFingerprint } from "./fingerprint.ts";
 import styles from "./roam-home.module.css";
 import { codingIconRect, dockRect, openCodingFrom } from "./home-transition.ts";
 
 /** What the launcher state part of the shared thing reads. */
-const STATE_READ = ["version", "theme", "avatar", "wallpaper", "pages", "apps"] as const;
+const STATE_READ = ["version", "theme", "avatar", "themeColor", "wallpaper", "pages", "apps"] as const;
 
 declare global {
 	interface Window {
@@ -63,6 +65,7 @@ type PublicDesktopState = {
 	readonly version: number;
 	readonly theme: HomeState["theme"];
 	readonly avatar: HomeState["avatar"];
+	readonly themeColor: ThemeColor;
 	readonly wallpaper: PublicWallpaper;
 	readonly pages: HomeState["pages"];
 	readonly apps: ObservedApps;
@@ -218,6 +221,7 @@ export function HomeAppView(_props: AppProps) {
 	const pendingAvatarRef = useRef<AvatarId | null>(null);
 	const queueRef = useRef<Promise<void>>(Promise.resolve());
 	const publicRef = useRef<PublicDesktopState | null>(null);
+	const stateHashRef = useRef<string | null>(null);
 	const [externalRev, setExternalRev] = useState(0);
 	const readyRef = useRef(false);
 
@@ -267,14 +271,17 @@ export function HomeAppView(_props: AppProps) {
 			delete el.dataset.roamVersion;
 			delete el.dataset.roamTheme;
 			delete el.dataset.roamAvatar;
+			delete el.dataset.roamThemeColor;
 			delete el.dataset.roamWallpaper;
 			delete el.dataset.roamAiStatus;
+			delete el.dataset.roamStateHash;
 			return;
 		}
 		el.dataset.roamDesktop = "ready";
 		el.dataset.roamVersion = String(pub.version);
 		el.dataset.roamTheme = pub.theme;
 		el.dataset.roamAvatar = pub.avatar;
+		el.dataset.roamThemeColor = pub.themeColor;
 		el.dataset.roamWallpaper =
 			pub.wallpaper.kind === "theme"
 				? "theme"
@@ -282,6 +289,7 @@ export function HomeAppView(_props: AppProps) {
 					? pub.wallpaper.id
 					: "custom";
 		el.dataset.roamAiStatus = pub.aiStatus.kind;
+		if (stateHashRef.current !== null) el.dataset.roamStateHash = stateHashRef.current;
 		window.dispatchEvent(new CustomEvent("roam:desktop-state", { detail: pub }));
 	}, []);
 
@@ -293,10 +301,12 @@ export function HomeAppView(_props: AppProps) {
 			versionRef.current = state.version;
 			loadedRef.current = toLauncherState(state);
 		}
+		stateHashRef.current = desktopStateFingerprint(state.avatar, state.wallpaper, state.pages);
 		const pub: PublicDesktopState = {
 			version: state.version,
 			theme: state.theme,
 			avatar: state.avatar,
+			themeColor: state.themeColor ?? "coast",
 			wallpaper: publicWallpaper(state.wallpaper),
 			pages: state.pages,
 			apps: state.apps,
@@ -318,6 +328,7 @@ export function HomeAppView(_props: AppProps) {
 			readyRef.current = false;
 			loadedRef.current = null;
 			publicRef.current = null;
+			stateHashRef.current = null;
 			publish(null);
 			if (window.RoamDesktop !== undefined) delete window.RoamDesktop;
 		},
@@ -450,6 +461,26 @@ export function HomeAppView(_props: AppProps) {
 		return list;
 	}, [registry, text]);
 
+	// Fallback for a concrete-wallpaper state whose pages were never saved (pages=[] / all empty): the real
+	// Launcher reconciles the same default layout for its first frame, so persist exactly that reconciled layout
+	// into pi.home.state (and its snapshot). Legacy theme-following states are left to the Launcher's own migration
+	// save; a non-empty user layout is never touched.
+	const layoutSavingRef = useRef(false);
+	useEffect(() => {
+		if (state === undefined || apps.length === 0 || layoutSavingRef.current) return;
+		if (state.pages.some((page) => page.some((cell) => typeof cell === "string" && cell.length > 0))) return;
+		const launcherState = toLauncherState(state);
+		if (needsStateMigration(launcherState)) return;
+		const pages = reconcilePages([], apps.map((app) => app.id));
+		if (!pages.some((page) => page.some((cell) => cell !== null))) return;
+		layoutSavingRef.current = true;
+		void save({ ...launcherState, pages })
+			.catch(() => {})
+			.finally(() => {
+				layoutSavingRef.current = false;
+			});
+	}, [state, apps, save]);
+
 	const openCoding = useCallback(
 		(origin: "dock" | "icon") => {
 			// Coding opens from the clicked Dock/icon rect: the real page grows upward out of that spot and Back
@@ -496,10 +527,12 @@ export function HomeAppView(_props: AppProps) {
 	const onStateChange = useCallback(
 		(next: LauncherState) => {
 			const cur = stateRef.current;
+			stateHashRef.current = desktopStateFingerprint(next.avatar, next.wallpaper, next.pages);
 			const pub: PublicDesktopState = {
 				version: versionRef.current,
 				theme: next.theme,
 				avatar: next.avatar,
+				themeColor: cur?.themeColor ?? "coast",
 				wallpaper: publicWallpaper(next.wallpaper),
 				pages: next.pages.map((page) => page.map((cell) => cell ?? null)),
 				apps: cur?.apps ?? [],

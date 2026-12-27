@@ -36,6 +36,16 @@ public final class StartupTrace {
     public final long piExtractMs;
     public final long piBackupMs;
     public final long piApplyMs;
+    /** Process start -> local instant desktop first painted interactive frame (deep link shell). */
+    public final long instantMs;
+    /** Process start -> real Pi Home rendered and state matching local (truly ready). */
+    public final long piHomeMs;
+    /** Process start -> real Pi Home actually visible (instant desktop hidden). */
+    public final long handoffMs;
+    /** Last click on programming -> real Pi Coding composer editable (input possible). */
+    public final long codingInputMs;
+    /** Last click on programming -> real Pi Coding send-ready (composer + send + model ready). */
+    public final long codingSendMs;
 
     private StartupTrace(Builder b) {
         kind = safeKind(b.kind);
@@ -55,6 +65,11 @@ public final class StartupTrace {
         piExtractMs = cleanMs(b.piExtractMs);
         piBackupMs = cleanMs(b.piBackupMs);
         piApplyMs = cleanMs(b.piApplyMs);
+        instantMs = cleanMs(b.instantMs);
+        piHomeMs = cleanMs(b.piHomeMs);
+        handoffMs = cleanMs(b.handoffMs);
+        codingInputMs = cleanMs(b.codingInputMs);
+        codingSendMs = cleanMs(b.codingSendMs);
     }
 
     public static final class Builder {
@@ -75,6 +90,11 @@ public final class StartupTrace {
         public long piExtractMs = UNMEASURED;
         public long piBackupMs = UNMEASURED;
         public long piApplyMs = UNMEASURED;
+        public long instantMs = UNMEASURED;
+        public long piHomeMs = UNMEASURED;
+        public long handoffMs = UNMEASURED;
+        public long codingInputMs = UNMEASURED;
+        public long codingSendMs = UNMEASURED;
 
         public Builder() {}
 
@@ -97,6 +117,11 @@ public final class StartupTrace {
             piExtractMs = t.piExtractMs;
             piBackupMs = t.piBackupMs;
             piApplyMs = t.piApplyMs;
+            instantMs = t.instantMs;
+            piHomeMs = t.piHomeMs;
+            handoffMs = t.handoffMs;
+            codingInputMs = t.codingInputMs;
+            codingSendMs = t.codingSendMs;
         }
 
         public StartupTrace build() { return new StartupTrace(this); }
@@ -150,6 +175,11 @@ public final class StartupTrace {
                 .append(" piExtract=").append(ms(piExtractMs))
                 .append(" piBackup=").append(ms(piBackupMs))
                 .append(" piApply=").append(ms(piApplyMs))
+                .append(" instant=").append(ms(instantMs))
+                .append(" piHome=").append(ms(piHomeMs))
+                .append(" handoff=").append(ms(handoffMs))
+                .append(" codingInput=").append(ms(codingInputMs))
+                .append(" codingSend=").append(ms(codingSendMs))
                 .append(" clock=monotonic");
         return sb.toString();
     }
@@ -182,6 +212,11 @@ public final class StartupTrace {
         JsonUtil.appendLongField(sb, false, "piExtractMs", piExtractMs);
         JsonUtil.appendLongField(sb, false, "piBackupMs", piBackupMs);
         JsonUtil.appendLongField(sb, false, "piApplyMs", piApplyMs);
+        JsonUtil.appendLongField(sb, false, "instantMs", instantMs);
+        JsonUtil.appendLongField(sb, false, "piHomeMs", piHomeMs);
+        JsonUtil.appendLongField(sb, false, "handoffMs", handoffMs);
+        JsonUtil.appendLongField(sb, false, "codingInputMs", codingInputMs);
+        JsonUtil.appendLongField(sb, false, "codingSendMs", codingSendMs);
         sb.append("\n}\n");
         return sb.toString();
     }

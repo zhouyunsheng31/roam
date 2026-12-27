@@ -1,0 +1,48 @@
+{
+  "description": "Exact existing launcher-ui/src files reused by instant-start/ui (imported directly; never edited there).",
+  "source": "launcher-ui/src",
+  "lockedAt": "2026-12-27T07:40:45.243Z",
+  "launcherUiTreeSha": "be5d8d3d77ca93a61891c7fa3b771c8007eca8bf75bc1a840a6cb7b3e1b2f5e2",
+  "files": {
+    "AppearanceSheet.tsx": {
+      "bytes": 6461,
+      "sha256": "928783f7f0880bd54919720fbc97167884d96588472b0bafef6592f4fad9769e"
+    },
+    "Launcher.tsx": {
+      "bytes": 38473,
+      "sha256": "f0cf598f5b16caab99fd0db801464e74c417e4738b6cb2a7576e16d1afae9b15"
+    },
+    "generated.ts": {
+      "bytes": 478856,
+      "sha256": "4a36fac71f7af42da1b80d883b0592d436732c4a59624cd5f98aac377777a1e0"
+    },
+    "icons.tsx": {
+      "bytes": 1181,
+      "sha256": "52afcc9f385a3bad5253d2c204cfb47ddcf28b77e6ca3deb5a828404371f350a"
+    },
+    "index.tsx": {
+      "bytes": 1080,
+      "sha256": "26981ef30267a5d5a63ace384507e994eae6d27926421ec59c5537dccc8c4c3a"
+    },
+    "layout.ts": {
+      "bytes": 14941,
+      "sha256": "f3ff7feea34ca50d5272acaa3a054911e0c1e6b6ee71fbc51b5b0771e184e8cb"
+    },
+    "store.ts": {
+      "bytes": 1945,
+      "sha256": "50183dccf14d3f3d6975b33f76c78d0c352d50998c2f7e5040ccac32131e4f7e"
+    },
+    "styles.css": {
+      "bytes": 17986,
+      "sha256": "4af15061e5bcd6f4e7453a88010d71bdc1b6322224f3f5baa4538721c5848130"
+    },
+    "types.ts": {
+      "bytes": 3951,
+      "sha256": "ea1a9ac858d087cdab67684fc7b1a701192a006baf329e2273b6a7b01c84b5cb"
+    },
+    "wallpaper.ts": {
+      "bytes": 2853,
+      "sha256": "8bcb5ee83dc4051237a6ca48dd99f28385a1f83170fc8439ebe2e9e5d2a29302"
+    }
+  }
+}

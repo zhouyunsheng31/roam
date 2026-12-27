@@ -41,6 +41,29 @@ export const AVATARS = ["roam", "orange", "blue"] as const;
 export const Avatar = oneOf(...AVATARS);
 export type Avatar = Static<typeof Avatar>;
 
+/**
+ * Interface theme colors (Roam accent, used by the phone Coding top bar and its shell). Each id maps to a light
+ * pastel surface and a deep dark-mode surface, both readable with the interface ink. These are accent colors only:
+ * they never restore the removed desktop A/B/C themes.
+ */
+export const THEME_COLOR_OPTIONS = [
+	{ id: "coast", name: "海岸蓝", light: "hsl(203 58% 91%)", dark: "hsl(203 32% 15%)", accent: "hsl(203 62% 44%)" },
+	{ id: "jade", name: "青竹绿", light: "hsl(155 42% 90%)", dark: "hsl(158 30% 13%)", accent: "hsl(158 48% 34%)" },
+	{ id: "sakura", name: "樱粉", light: "hsl(338 58% 93%)", dark: "hsl(338 28% 15%)", accent: "hsl(338 55% 52%)" },
+	{ id: "iris", name: "紫藤", light: "hsl(262 52% 93%)", dark: "hsl(262 28% 16%)", accent: "hsl(262 48% 53%)" },
+	{ id: "apricot", name: "暖杏", light: "hsl(34 72% 91%)", dark: "hsl(32 28% 14%)", accent: "hsl(30 66% 45%)" },
+	{ id: "coral", name: "珊瑚", light: "hsl(12 62% 92%)", dark: "hsl(10 28% 15%)", accent: "hsl(10 62% 49%)" },
+] as const;
+export const THEME_COLORS = ["coast", "jade", "sakura", "iris", "apricot", "coral"] as const;
+export const ThemeColor = oneOf(...THEME_COLORS);
+export type ThemeColor = Static<typeof ThemeColor>;
+export const DEFAULT_THEME_COLOR: ThemeColor = "coast";
+
+/** The palette entry for a theme color id (unknown/missing falls back to the default coast). */
+export function themeColorOption(id: unknown): (typeof THEME_COLOR_OPTIONS)[number] {
+	return THEME_COLOR_OPTIONS.find((option) => option.id === id) ?? THEME_COLOR_OPTIONS[0];
+}
+
 /** Built-in wallpaper presets: A coast, B paper, C midnight. */
 export const WALLPAPER_PRESETS = ["coast", "paper", "midnight"] as const;
 export const WallpaperPresetId = oneOf(...WALLPAPER_PRESETS);
@@ -87,6 +110,8 @@ export const HomeState = obj({
 	version: int({ min: 1 }),
 	theme: Theme,
 	avatar: Avatar,
+	/** Optional for states stored before theme colors existed; reads normalize a missing value to coast. */
+	themeColor: opt(ThemeColor),
 	wallpaper: Wallpaper,
 	pages: LauncherPages,
 	apps: ObservedApps,
@@ -98,6 +123,7 @@ export const INITIAL_HOME_STATE: HomeState = {
 	version: 1,
 	theme: "A",
 	avatar: "roam",
+	themeColor: DEFAULT_THEME_COLOR,
 	wallpaper: { kind: "theme" },
 	pages: [],
 	apps: [],
@@ -110,6 +136,7 @@ export const INITIAL_HOME_STATE: HomeState = {
 export const HomeStateFields = {
 	theme: opt(Theme),
 	avatar: opt(Avatar),
+	themeColor: opt(ThemeColor),
 	wallpaper: opt(Wallpaper),
 	pages: opt(LauncherPages),
 };
@@ -157,6 +184,7 @@ export type PublicWallpaper = Static<typeof PublicWallpaper>;
 export const HomeStatePublic = obj({
 	version: int({ min: 1 }),
 	avatar: Avatar,
+	themeColor: ThemeColor,
 	wallpaper: PublicWallpaper,
 	pages: LauncherPages,
 	apps: ObservedApps,
@@ -168,6 +196,7 @@ export function publicHomeState(state: Static<typeof HomeState>): Static<typeof 
 	return {
 		version: state.version,
 		avatar: state.avatar,
+		themeColor: state.themeColor ?? DEFAULT_THEME_COLOR,
 		wallpaper:
 			state.wallpaper.kind === "custom"
 				? { kind: "custom", description: "custom local image" }
@@ -187,6 +216,7 @@ export const HomeStateKind = homePlugin.thing("state", {
 		version: int(),
 		theme: str(),
 		avatar: str(),
+		themeColor: str(),
 		wallpaper: Wallpaper,
 		pages: LauncherPages,
 		apps: ObservedApps,
@@ -200,7 +230,7 @@ export const HomeStateKind = homePlugin.thing("state", {
 	ticks: {
 		read: {
 			label: messages.message("stateTickRead"),
-			gives: ["version", "theme", "avatar", "wallpaper", "pages", "apps"],
+			gives: ["version", "theme", "avatar", "themeColor", "wallpaper", "pages", "apps"],
 			atLeast: viewer,
 		},
 		write: {

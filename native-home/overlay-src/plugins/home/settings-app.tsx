@@ -18,10 +18,13 @@ import {
 	RowList,
 	Settings,
 	SettingsIcon,
+	useAction,
 	useLinkHref,
 	useMe,
 	useMessageText,
 	useRegistry,
+	useThing,
+	useThings,
 	useWorkspace,
 } from "@earendil-works/pi-roam/v1/web";
 import { useChrome } from "@earendil-works/pi-roam/v1/web/chrome";
@@ -33,13 +36,23 @@ import {
 	type PreferenceView,
 } from "@earendil-works/pi-roam/v1/web/preferences";
 import {
+	type CSSProperties,
 	type MouseEvent as ReactMouseEvent,
 	type ReactNode,
 	useCallback,
 	useEffect,
 	useMemo,
+	useRef,
+	useState,
 } from "react";
-import { HomeApp, SettingsApp } from "./contract.ts";
+import {
+	HomeApp,
+	HomeStateKind,
+	SettingsApp,
+	THEME_COLOR_OPTIONS,
+	type ThemeColor,
+	themeColorOption,
+} from "./contract.ts";
 import { SETTINGS_HOME, type SettingsRoute } from "./settings-route.ts";
 import styles from "./settings-app.module.css";
 
@@ -132,11 +145,15 @@ export function SettingsAppView({ route }: AppProps<SettingsRoute>) {
 			? "设置"
 			: value.kind === "profile"
 				? "个人资料"
-				: value.kind === "pi"
-					? "全部设置"
-					: section === undefined
-						? "偏好设置"
-						: text(section.title);
+				: value.kind === "themeColor"
+					? "主题色"
+					: value.kind === "startupReport"
+						? "自动上报启动耗时"
+						: value.kind === "pi"
+							? "全部设置"
+							: section === undefined
+								? "偏好设置"
+								: text(section.title);
 
 	// The Back control returns to wherever the person opened Settings from (the desktop, Coding, another Pi app)
 	// by walking the same-document history one entry; only a direct deep link with no Pi page before it falls back
@@ -201,6 +218,8 @@ export function SettingsAppView({ route }: AppProps<SettingsRoute>) {
 	let body: ReactNode;
 	if (value.kind === "home") body = <PreferencesHome routes={{ linkHref }} />;
 	else if (value.kind === "profile") body = <ProfilePage />;
+	else if (value.kind === "themeColor") body = <ThemeColorPage />;
+	else if (value.kind === "startupReport") body = <StartupReportPage />;
 	else if (value.kind === "pi") body = <PiSettingsPage />;
 	else if (section === undefined)
 		body = (
@@ -287,6 +306,8 @@ function PreferencesHome({ routes }: { readonly routes: { readonly linkHref: (pa
 					name="个人资料"
 					description={me?.kind === "person" ? me.name : undefined}
 				/>
+				<ThemeColorRow href={hrefOf(["theme-color"])} />
+				<StartupReportRow href={hrefOf(["startup-report"])} />
 				{sections.map((entry) => (
 					<ChoiceRow
 						data={{ "data-roam-settings-row": `section-${entry.name}` }}
@@ -367,6 +388,372 @@ function PiSettingsPage() {
 	return (
 		<div className={styles.page} data-roam-settings-pi="">
 			<Settings target={{ kind: "workspace", workspace }} />
+		</div>
+	);
+}
+
+
+/* ---------- Theme color setting ---------- */
+
+const THEME_STATE_READ = ["version", "themeColor"] as const;
+
+function useThemeColorRead() {
+	const listed = useThings(PI_WORKSPACE, { kind: HomeStateKind });
+	const listedRow = listed.kind === "ready" ? listed.rows.find((row) => row.kind === HomeStateKind.name) : undefined;
+	const stateHold = useThing(HomeStateKind, PI_WORKSPACE, listedRow?.thing, THEME_STATE_READ);
+	const snap = stateHold.kind === "ready" ? stateHold.held : undefined;
+	const data = snap?.data as { version?: number; themeColor?: string } | undefined;
+	return { snap, data, current: themeColorOption(data?.themeColor) };
+}
+
+/** The preferences-home row: a colour dot, the name and the current theme colour. */
+function ThemeColorRow({ href }: { readonly href: string }) {
+	const { current } = useThemeColorRead();
+	const Icon = useMemo(() => {
+		function ThemeDotIcon() {
+			return (
+				<span
+					className={styles.rowSwatch}
+					data-row-theme-swatch={current.id}
+					style={{ "--row-swatch": current.light, "--row-swatch-accent": current.accent } as CSSProperties}
+					aria-hidden="true"
+				/>
+			);
+		}
+		return ThemeDotIcon;
+	}, [current]);
+	return (
+		<ChoiceRow
+			data={{ "data-roam-settings-row": "theme-color" }}
+			end={<ChevronRightIcon />}
+			href={href}
+			Icon={Icon}
+			name="主题色"
+			description={`编程界面顶栏颜色 · ${current.name}`}
+		/>
+	);
+}
+
+/** The theme color picker: six accent colors; only the accent changes, the desktop layout stays single. */
+function ThemeColorPage() {
+	const { snap, data, current } = useThemeColorRead();
+	const action = useAction(snap);
+	const [pendingPick, setPendingPick] = useState<ThemeColor | null>(null);
+	const [busy, setBusy] = useState(false);
+	const [notice, setNotice] = useState("");
+	const snapRef = useRef(snap);
+	snapRef.current = snap;
+	const actionRef = useRef(action);
+	actionRef.current = action;
+	const versionRef = useRef(data?.version ?? 1);
+	useEffect(() => {
+		if (typeof data?.version === "number") versionRef.current = data.version;
+	}, [data?.version]);
+	useEffect(() => {
+		if (pendingPick !== null && data?.themeColor === pendingPick) setPendingPick(null);
+	}, [data?.themeColor, pendingPick]);
+
+	const active: ThemeColor = pendingPick ?? current.id;
+
+	const choose = useCallback(
+		(id: ThemeColor) => {
+			if (busy) return;
+			setBusy(true);
+			setPendingPick(id);
+			setNotice("正在保存…");
+			void (async () => {
+				for (let attempt = 0; attempt < 2; attempt++) {
+					const hold = snapRef.current;
+					const update = hold?.can.write?.update;
+					if (update === undefined) {
+						setBusy(false);
+						setPendingPick(null);
+						setNotice("当前账号无法修改主题色");
+						return;
+					}
+					try {
+						const result = await actionRef.current.overlap((ctx) =>
+							update({ expectedVersion: versionRef.current, themeColor: id }, ctx),
+						);
+						if (result.kind === "done") {
+							versionRef.current = result.value.version;
+							setBusy(false);
+							setNotice(`已保存：${themeColorOption(id).name}`);
+							return;
+						}
+						if (attempt === 0 && /version conflict|currentVersion/i.test(result.error)) {
+							const match = /currentVersion:\s*(\d+)/i.exec(result.error);
+							if (match !== null) versionRef.current = Number(match[1]);
+							await new Promise((resolve) => setTimeout(resolve, 150));
+							continue;
+						}
+					} catch {
+						// fall through to the error notice
+					}
+					setBusy(false);
+					setPendingPick(null);
+					setNotice("主题色没有保存成功，请再试一次");
+					return;
+				}
+			})();
+		},
+		[busy],
+	);
+
+	if (data === undefined) {
+		return (
+			<div className={styles.page} data-roam-settings-theme-color="">
+				<div className={styles.profileName}>主题色</div>
+				<div className={styles.loadingLine}>正在读取主题色…</div>
+			</div>
+		);
+	}
+
+	return (
+		<div className={styles.page} data-roam-settings-theme-color="">
+			<div className={styles.profileName}>主题色</div>
+			<p className={styles.hint}>
+				用于编程界面的顶栏和外壳底色，浅色与深色外观都会自动适配；桌面壁纸、头像和图标布局不受影响。
+			</p>
+			<div className={styles.themeList} role="radiogroup" aria-label="主题色">
+				{THEME_COLOR_OPTIONS.map((option) => {
+					const selected = active === option.id;
+					return (
+						<button
+							aria-checked={current.id === option.id}
+							aria-label={option.name}
+							className={styles.themeOption}
+							data-selected={current.id === option.id ? "" : undefined}
+							data-theme-color-option={option.id}
+							disabled={busy}
+							key={option.id}
+							onClick={() => choose(option.id)}
+							role="radio"
+							style={
+								{
+									"--option-light": option.light,
+									"--option-dark": option.dark,
+									"--option-accent": option.accent,
+								} as CSSProperties
+							}
+							type="button"
+						>
+							<span className={styles.themeSwatch} aria-hidden="true">
+								<i />
+							</span>
+							<span className={styles.themeName}>{option.name}</span>
+							{selected ? (
+								<span className={styles.themeCheck} aria-hidden="true">
+									✓
+								</span>
+							) : null}
+						</button>
+					);
+				})}
+			</div>
+			<p className={styles.hint} data-roam-theme-color-status="" role="status">
+				{notice || `当前主题色：${current.name}`}
+			</p>
+		</div>
+	);
+}
+
+/* ---------- Startup metrics reporting setting ---------- */
+
+type MetricsSettingsView = {
+	readonly ok: boolean;
+	readonly enabled: boolean;
+	readonly consent: "unset" | "granted" | "denied";
+	readonly pending: number;
+};
+
+type StartupMetricsBridge = {
+	getStartupMetricsSettings?: () => Promise<unknown>;
+	setStartupMetricsConsent?: (enabled: boolean) => Promise<unknown>;
+};
+
+function startupMetricsBridge(): StartupMetricsBridge | null {
+	const holder = (globalThis as { RoamAndroid?: StartupMetricsBridge }).RoamAndroid;
+	if (
+		holder !== undefined &&
+		typeof holder.getStartupMetricsSettings === "function" &&
+		typeof holder.setStartupMetricsConsent === "function"
+	)
+		return holder;
+	return null;
+}
+
+function parseMetricsResult(raw: unknown): MetricsSettingsView {
+	const base = raw !== null && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
+	const inner =
+		base.settings !== null && typeof base.settings === "object" ? (base.settings as Record<string, unknown>) : base;
+	const ok = base.ok !== false && inner.ok !== false && base.error === undefined;
+	const consentRaw =
+		typeof inner.consent === "string" ? inner.consent : typeof base.consent === "string" ? base.consent : undefined;
+	const enabledRaw =
+		typeof inner.enabled === "boolean" ? inner.enabled : typeof base.enabled === "boolean" ? base.enabled : undefined;
+	const enabled = enabledRaw ?? consentRaw === "granted";
+	const consent: MetricsSettingsView["consent"] =
+		consentRaw === "granted" || consentRaw === "denied" || consentRaw === "unset"
+			? consentRaw
+			: enabled
+				? "granted"
+				: "unset";
+	const pendingRaw = typeof inner.pending === "number" ? inner.pending : base.pending;
+	const pending = typeof pendingRaw === "number" && Number.isFinite(pendingRaw) && pendingRaw > 0 ? Math.floor(pendingRaw) : 0;
+	return { ok, enabled, consent, pending };
+}
+
+/** The preferences-home row: the opt-in startup performance upload setting. */
+function StartupReportRow({ href }: { readonly href: string }) {
+	const Icon = useMemo(() => {
+		function StartupReportIcon() {
+			return (
+				<svg aria-hidden="true" fill="none" height="20" viewBox="0 0 24 24" width="20">
+					<path
+						d="M4 19h16M6 16v-4M10 16V8M14 16v-6M18 16V5"
+						stroke="currentColor"
+						strokeLinecap="round"
+						strokeWidth="1.8"
+					/>
+				</svg>
+			);
+		}
+		return StartupReportIcon;
+	}, []);
+	return (
+		<ChoiceRow
+			data={{ "data-roam-settings-row": "startup-report" }}
+			end={<ChevronRightIcon />}
+			href={href}
+			Icon={Icon}
+			name="自动上报启动耗时"
+			description="默认关闭；仅版本、启动类型、分段耗时和结果"
+		/>
+	);
+}
+
+/** Opt-in anonymous startup performance uploads, backed by the Android shell bridge (default off). */
+function StartupReportPage() {
+	const [loaded, setLoaded] = useState(false);
+	const [available, setAvailable] = useState(true);
+	const [enabled, setEnabled] = useState(false);
+	const [consent, setConsent] = useState<MetricsSettingsView["consent"]>("unset");
+	const [pending, setPending] = useState(0);
+	const [busy, setBusy] = useState(false);
+	const [notice, setNotice] = useState("");
+
+	const load = useCallback(async () => {
+		const bridge = startupMetricsBridge();
+		if (bridge === null) {
+			setAvailable(false);
+			setLoaded(true);
+			return;
+		}
+		try {
+			const raw = await bridge.getStartupMetricsSettings?.();
+			const parsed = parseMetricsResult(raw);
+			setAvailable(parsed.ok);
+			setEnabled(parsed.enabled);
+			setConsent(parsed.consent);
+			setPending(parsed.pending);
+		} catch {
+			setAvailable(false);
+			setNotice("无法读取上报设置");
+		} finally {
+			setLoaded(true);
+		}
+	}, []);
+
+	useEffect(() => {
+		void load();
+	}, [load]);
+
+	const toggle = useCallback(async () => {
+		if (busy || !available) return;
+		const bridge = startupMetricsBridge();
+		if (bridge === null) return;
+		const next = !enabled;
+		setBusy(true);
+		setNotice("");
+		try {
+			const raw = await bridge.setStartupMetricsConsent?.(next);
+			const parsed = parseMetricsResult(raw);
+			if (!parsed.ok) {
+				setNotice("设置没有保存成功，请再试一次");
+				return;
+			}
+			setEnabled(parsed.enabled);
+			setConsent(parsed.consent);
+			setPending(parsed.pending);
+			setNotice(
+				parsed.enabled
+					? "已开启自动上报，下次启动起会在后台上传匿名耗时记录"
+					: "已关闭自动上报，并已清空待上传记录",
+			);
+		} catch {
+			setNotice("设置没有保存成功，请再试一次");
+		} finally {
+			setBusy(false);
+		}
+	}, [available, busy, enabled]);
+
+	const statusText = !loaded
+		? "正在读取…"
+		: !available
+			? "仅 Roam 手机应用内可设置"
+			: enabled
+				? pending > 0
+					? `已开启 · 待上传 ${pending} 条`
+					: "已开启"
+				: consent === "unset"
+					? "已关闭（默认关闭，尚未同意）"
+					: "已关闭";
+
+	return (
+		<div className={styles.page} data-roam-settings-startup-report="">
+			<div className={styles.profileName}>自动上报启动耗时</div>
+			<p className={styles.hint}>
+				开启后，Roam 会在后台自动上传每次启动的匿名性能记录，用来改进启动速度。只包含：
+			</p>
+			<ul className={styles.reportList} data-roam-startup-report-scope="">
+				<li>Roam 版本（版本号与 versionCode）</li>
+				<li>启动类型（首次安装、升级、冷启动复用、热恢复）</li>
+				<li>各阶段耗时（总耗时与各启动阶段毫秒数）</li>
+				<li>启动结果（成功、失败、超时、被停止）</li>
+			</ul>
+			<p className={styles.hint}>
+				不会上传聊天、文件、密钥、机型、系统版本、IP 地址、设备标识，也不包含任何自由文本或错误详情。
+			</p>
+			<div className={styles.switchRow}>
+				<div className={styles.switchText}>
+					<div className={styles.switchTitle}>自动上报启动耗时</div>
+					<div className={styles.switchSub} data-roam-startup-report-status="" role="status">
+						{statusText}
+					</div>
+				</div>
+				<button
+					aria-checked={enabled}
+					aria-label="自动上报启动耗时"
+					className={styles.switch}
+					data-enabled={enabled ? "" : undefined}
+					data-roam-startup-report-toggle=""
+					disabled={busy || !available || !loaded}
+					onClick={() => void toggle()}
+					role="switch"
+					type="button"
+				>
+					<span aria-hidden="true" />
+				</button>
+			</div>
+			<p className={styles.hint}>
+				默认关闭。打开即表示你同意自动上传；可随时在这里关闭。关闭会立即清空本机尚未上传的记录，之后不再发送；已上传的匿名统计无法撤回。
+			</p>
+			{notice ? (
+				<p className={styles.hint} data-roam-startup-report-notice="" role="status">
+					{notice}
+				</p>
+			) : null}
 		</div>
 	);
 }

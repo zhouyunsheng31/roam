@@ -13,8 +13,22 @@
   翻页与图标拖拽让位、Dock、长按设置抽屉（壁纸预设/本地图片、头像、重置布局）；无阴影、模糊滤镜和
   主题切换概念（内部 `theme` 仅兼容旧存档默认 `"A"`）。
 - **Coding**：点击 Dock 或编程图标进入同一个真实 `pi.coding.app`；桌面整窗自下而上滑入/下拉退场；
-  保留 Pi 原生会话、模型配置、上传、composer、抽屉与弹层；顶栏颜色随壁纸明暗推导；底部三项为
+  保留 Pi 原生会话、模型配置、上传、composer、抽屉与弹层；顶栏颜色随壁纸明暗与主题色推导；底部三项为
   桌面 / 会话与项目 / 设置；设置页返回来源页并保留草稿。
+- **主题色（0.2.3）**：`contract.ts` 提供六套界面主题色（`coast` / `jade` / `sakura` / `iris` /
+  `apricot` / `coral`，默认 `coast`），用于 Coding 顶栏与外壳的浅/深色表面；设置 App 有独立
+  「主题色」子页；不恢复已移除的桌面 A/B/C 主题切换，不改变壁纸与图标布局。
+- **即时桌面同步面（0.2.3）**：`instant-sync.ts` 把真实 `pi.home.state` 镜像到
+  `/root/.roam/instant-desktop.json`，并轮询 `/root/.roam/instant-pending.json`，只应用 Android
+  本地改动过的 `avatar` / `wallpaper` / `pages` 字段（不覆盖 AI/远端修改的其它字段，也不改
+  `themeColor`）；冷启动 Pi 尚未保存布局（`pages=[]`/空页）时按 Launcher 同源规则持久化默认布局，
+  Android 首次本地改动携带的完整布局也会被采纳，已有用户图标布局永不因未改动字段被覆盖；
+  `fingerprint.ts` 提供与 UI/Android 一致的桌面指纹，Home 发布 `data-roam-state-hash`；
+  `data-roam-coding-send-ready` 仅在真实发送条件满足时置位。公开协议见
+  [../instant-start/CONTRACT.md](../instant-start/CONTRACT.md)。
+- **匿名启动耗时设置（0.2.3）**：设置 App 新增「自动上报启动耗时」子页，默认关闭，通过
+  `window.RoamAndroid.getStartupMetricsSettings` / `setStartupMetricsConsent` 开关；说明见
+  [../startup-metrics/CONTRACT.md](../startup-metrics/CONTRACT.md)。
 - **安全区与输入**：CSS 变量 `--roam-safe-top/bottom/left/right` 由 Android 壳按真实系统栏/刘海/键盘
   下发，页面背景全屏铺满；文件选择器仅接受本机 Pi 页面的本地图片请求，限制在 25 MB 内，本地压缩后
   存入 Pi 共享状态，不上传、不进入提示词。
@@ -40,15 +54,15 @@ cd native-home
    `plugins/home/launcher/`；
 3. 首次运行时在 `.cache/pi-roam-1.12.0-deps/` 安装运行依赖（`npm install --omit=dev --omit=peer
    --ignore-scripts`），或使用 `PI_ROAM_NODE_MODULES` 指定的已有依赖目录；
-4. 用 `node --check` 校验三个补丁 JS，生成 `dist/pi-roam-overlay/`（34 文件）、`dist/apply.sh` 与
+4. 用 `node --check` 校验三个补丁 JS，生成 `dist/pi-roam-overlay/`（37 文件）、`dist/apply.sh` 与
    `dist/manifest.json`（含 overlay 树哈希与逐文件 SHA-256）。
 
 产物：
 
-- `runtime/pi-roam-1.12.0/`：完整本地运行树（供 `../android/tools/build_payload.sh` 打包，也用于本地测试）。
+- `runtime/pi-roam-1.12.0/`：完整本地运行树（供 `../android/tools/build_payload.sh` 打包、供
+  `../instant-start/ui` 构建借用依赖，也用于本地测试）。
 - `dist/pi-roam-overlay/` + `dist/apply.sh <pi-roam-root>`：仅覆盖到已有 Pi Roam 1.12.0 安装根的最小 overlay。
-- `dist/manifest.json`：`overlayTreeSha256` 为
-  `2c02b188a06e533c02b605b761819d0853cdb065254a869e0438e91441389aef`。
+- `dist/manifest.json`：`overlayTreeSha256` 见构建输出（公开树源码构建结果记录在发布校验中）。
 
 环境变量：`NODE26`（Node 26.15.1+ 路径）、`NPM`、`PI_ROAM_TARBALL`、`PI_ROAM_NODE_MODULES`。
 

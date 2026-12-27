@@ -8,6 +8,8 @@ import type { RouteShape } from "@earendil-works/pi-roam/v1/web";
 export type SettingsRoute =
 	| { readonly kind: "home" }
 	| { readonly kind: "profile" }
+	| { readonly kind: "themeColor" }
+	| { readonly kind: "startupReport" }
 	| { readonly kind: "pi" }
 	| { readonly kind: "section"; readonly name: string };
 
@@ -20,6 +22,10 @@ export const settingsRoute: RouteShape<SettingsRoute> = {
 		const [first, second, ...rest] = segments;
 		if (first === undefined) return { value: SETTINGS_HOME, inner: [] };
 		if (first === "profile") return rest.length === 0 && second === undefined ? { value: { kind: "profile" }, inner: [] } : undefined;
+		if (first === "theme-color")
+			return rest.length === 0 && second === undefined ? { value: { kind: "themeColor" }, inner: [] } : undefined;
+		if (first === "startup-report")
+			return rest.length === 0 && second === undefined ? { value: { kind: "startupReport" }, inner: [] } : undefined;
 		if (first === "pi") return rest.length === 0 && second === undefined ? { value: { kind: "pi" }, inner: [] } : undefined;
 		if (first === "section") {
 			if (second === undefined || !SECTION_NAME.test(second)) return undefined;
@@ -33,6 +39,10 @@ export const settingsRoute: RouteShape<SettingsRoute> = {
 				return [];
 			case "profile":
 				return ["profile"];
+			case "themeColor":
+				return ["theme-color"];
+			case "startupReport":
+				return ["startup-report"];
 			case "pi":
 				return ["pi"];
 			case "section":

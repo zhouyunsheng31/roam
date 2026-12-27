@@ -23,6 +23,7 @@ export function renderHomePrompt(thing: string, state: Static<typeof HomeStatePu
 		`thing: ${thing}`,
 		`version: ${state.version}`,
 		`avatar: ${avatarName} (the Dock's assistant character)`,
+		`themeColor: ${state.themeColor} (the phone coding top bar accent color; light and dark surfaces)`,
 		`wallpaper: ${wallpaper}`,
 		"",
 		"Apps observed in the launcher's real Roam app registry on its last page load (a snapshot, not live server",

@@ -12,23 +12,30 @@
 #   ROAM_SKIP_PAYLOAD=1        reuse dist/payload if present
 #   ROAM_EXTRA_PLUGINS=...     colon-separated plugin folders passed to build_payload.sh
 #   ROAM_SIGNING_DIR=...       default: <project>/.signing (local test key only)
+#   ROAM_TOOLS=...             build-tools/platform cache dir (default: <project>/.cache/tools)
+#   ROAM_DL=...                download cache dir (default: <project>/.cache/dl), read-only when external
 #   ROAM_PROOT_BIN=...         default: vendor/proot-operit2-v2.0.0-rc.3-arm64
 #   ROAM_PROOT_LOADER=...      default: vendor/proot-loader-operit2-v2.0.0-rc.3-arm64
 #   ROAM_KEEP_BUILD=1          keep .cache/apk-build for debugging
+#   ROAM_INSTANT_UI_DIR=...    instant-start/ui dist dir (default ../instant-start/ui/dist)
+#   ROAM_BUILD_CHANNEL=...     public (default) or internal; written to assets/build-meta.json
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-VERSION_NAME="${ROAM_VERSION_NAME:-0.2.2}"
-VERSION_CODE="${ROAM_VERSION_CODE:-5}"
+VERSION_NAME="${ROAM_VERSION_NAME:-0.2.3}"
+VERSION_CODE="${ROAM_VERSION_CODE:-6}"
+BUILD_CHANNEL="${ROAM_BUILD_CHANNEL:-public}"
 PACKAGE="app.roam.pocket"
 KEY_ALIAS="roam-pocket-test"
 SIGNING_DIR="${ROAM_SIGNING_DIR:-$ROOT/.signing}"
-TOOLS="$ROOT/.cache/tools"
+TOOLS="${ROAM_TOOLS:-$ROOT/.cache/tools}"
 BUILD_TOOLS="$TOOLS/build-tools"
 PLATFORM_JAR="$TOOLS/platform/android.jar"
 BUILD_TOOLS_ZIP_URL="https://dl.google.com/android/repository/build-tools_r35_linux.zip"
 PLATFORM_ZIP_URL="https://dl.google.com/android/repository/platform-34-ext7_r03.zip"
-DL="$ROOT/.cache/dl"
+DL="${ROAM_DL:-$ROOT/.cache/dl}"
+EXTERNAL_DL=0
+if [ -n "${ROAM_DL:-}" ] && [ "$DL" != "$ROOT/.cache/dl" ]; then EXTERNAL_DL=1; fi
 WEBKIT_AAR="$DL/androidx/webkit-1.12.1.aar"
 WEBKIT_URL="https://dl.google.com/dl/android/maven2/androidx/webkit/webkit/1.12.1/webkit-1.12.1.aar"
 ANNOTATION_JAR="$DL/androidx/annotation-jvm-1.8.1.jar"
@@ -94,11 +101,20 @@ provision_tools() {
   log "构建工具就绪: $TOOLS"
 }
 
-if ! tools_ready; then provision_tools; fi
+if ! tools_ready; then
+  [ -z "${ROAM_TOOLS:-}" ] || die "外部 ROAM_TOOLS 缓存不完整: $TOOLS（请准备完整缓存，或取消 ROAM_TOOLS 以下载到项目 .cache）"
+  provision_tools
+fi
 
+if [ "$EXTERNAL_DL" = "1" ]; then
+  [ -d "$DL" ] || die "外部 ROAM_DL 不存在: $DL"
+else
+  mkdir -p "$DL"
+fi
 fetch_file() {
   local url="$1" dest="$2"
   if [ ! -f "$dest" ]; then
+    [ "$EXTERNAL_DL" = "0" ] || die "外部 ROAM_DL 缺少缓存文件: $dest（公共构建不写入外部缓存）"
     mkdir -p "$(dirname "$dest")"
     curl -fsSL --retry 3 --connect-timeout 15 --max-time 120 -o "$dest.part" "$url"
     mv "$dest.part" "$dest"
@@ -106,8 +122,9 @@ fetch_file() {
 }
 fetch_file "$WEBKIT_URL" "$WEBKIT_AAR"
 fetch_file "$ANNOTATION_URL" "$ANNOTATION_JAR"
-mkdir -p "$DL/androidx/webkit-unpacked"
 if [ ! -f "$DL/androidx/webkit-classes.jar" ]; then
+  [ "$EXTERNAL_DL" = "0" ] || die "外部 ROAM_DL 缺少缓存文件: $DL/androidx/webkit-classes.jar"
+  mkdir -p "$DL/androidx/webkit-unpacked"
   unzip -q -o "$WEBKIT_AAR" classes.jar -d "$DL/androidx/webkit-unpacked"
   mv "$DL/androidx/webkit-unpacked/classes.jar" "$DL/androidx/webkit-classes.jar"
 fi
@@ -115,6 +132,7 @@ fi
 # ---- payload (Ubuntu rootfs + Node + Pi Roam + optional in-repo plugins) ----
 log "构建/复用 Linux arm64 payload"
 ROAM_SKIP_PAYLOAD="${ROAM_SKIP_PAYLOAD:-0}" ROAM_PAYLOAD_DIR="$PAYLOAD_DIR" ROAM_VERSION="$VERSION_NAME" \
+  ROAM_DL="$DL" \
   "$ROOT/tools/build_payload.sh"
 [ -f "$PAYLOAD_DIR/roam-linux-arm64.tar.gz" ] || die "payload archive missing: $PAYLOAD_DIR"
 [ -f "$PAYLOAD_DIR/payload-manifest.json" ] || die "payload manifest missing: $PAYLOAD_DIR"
@@ -126,6 +144,36 @@ mkdir -p "$BUILD_ROOT/assets/payload" "$BUILD_ROOT/gen" "$BUILD_ROOT/classes" "$
 ln "$PAYLOAD_DIR/roam-linux-arm64.tar.gz" "$BUILD_ROOT/assets/payload/roam-linux-arm64.tar.gz" 2>/dev/null \
   || cp "$PAYLOAD_DIR/roam-linux-arm64.tar.gz" "$BUILD_ROOT/assets/payload/roam-linux-arm64.tar.gz"
 cp "$PAYLOAD_DIR/payload-manifest.json" "$BUILD_ROOT/assets/payload/manifest.json"
+
+# ---- bundled instant local desktop (same launcher-ui source, standalone single-file build) ----
+INSTANT_DIR="${ROAM_INSTANT_UI_DIR:-$ROOT/../instant-start/ui/dist}"
+[ -f "$INSTANT_DIR/index.html" ] || die "缺少即时桌面 index.html: $INSTANT_DIR（先构建 instant-start/ui）"
+[ -f "$INSTANT_DIR/manifest.json" ] || die "缺少即时桌面 manifest.json: $INSTANT_DIR"
+mkdir -p "$BUILD_ROOT/assets/instant"
+cp "$INSTANT_DIR/index.html" "$BUILD_ROOT/assets/instant/index.html"
+cp "$INSTANT_DIR/manifest.json" "$BUILD_ROOT/assets/instant/manifest.json"
+python3 - "$INSTANT_DIR" "$BUILD_ROOT/assets/instant/index.html" <<'PYINST'
+import hashlib, json, os, sys
+src_dir, copied = sys.argv[1:3]
+m = json.load(open(os.path.join(src_dir, "manifest.json"), encoding="utf-8"))
+raw = open(copied, "rb").read()
+sha = hashlib.sha256(raw).hexdigest()
+if m.get("entry") != "index.html": sys.exit("instant manifest entry must be index.html")
+if m.get("sha256") != sha: sys.exit("instant manifest sha256 does not match index.html")
+if m.get("bytes") != len(raw): sys.exit("instant manifest bytes does not match index.html")
+text = raw.decode("utf-8", "strict")
+if "<!--ROAM_INSTANT_BOOT_SLOT-->" not in text: sys.exit("instant index missing boot slot placeholder")
+if "__RoamInstantNative" not in text: sys.exit("instant index missing bridge name")
+off = m.get("offline") or {}
+if off.get("noExternalRequests") is not True: sys.exit("instant manifest offline.noExternalRequests must be true")
+print("instant assets OK: bytes=%d sha256=%s launcherUiTreeSha=%s" % (len(raw), sha, m.get("launcherUiTreeSha", "")))
+PYINST
+case "$BUILD_CHANNEL" in
+  public|internal) ;;
+  *) die "ROAM_BUILD_CHANNEL 只能是 public 或 internal: $BUILD_CHANNEL" ;;
+esac
+printf '{"schema":1,"channel":"%s"}\n' "$BUILD_CHANNEL" > "$BUILD_ROOT/assets/build-meta.json"
+
 [ -f "$PROOT_BIN" ] || die "找不到 PRoot 二进制: $PROOT_BIN"
 [ -f "$PROOT_LOADER_BIN" ] || die "找不到 PRoot loader: $PROOT_LOADER_BIN"
 cp "$PROOT_BIN" "$BUILD_ROOT/extra/lib/arm64-v8a/libproot.so"
@@ -175,11 +223,14 @@ LD_LIBRARY_PATH="$BUILD_TOOLS/lib64${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" \
   "$BUILD_TOOLS/zipalign" -f -P 16 4 "$BUILD_ROOT/base.apk" "$BUILD_ROOT/aligned.apk"
 
 # ---- local test signing key (never shipped in source or dist) ----
-mkdir -p "$SIGNING_DIR"
-chmod 700 "$SIGNING_DIR"
+if [ ! -d "$SIGNING_DIR" ]; then
+  mkdir -p "$SIGNING_DIR"
+  chmod 700 "$SIGNING_DIR"
+fi
 KEYSTORE="$SIGNING_DIR/$KEY_ALIAS.p12"
 PASSFILE="$SIGNING_DIR/$KEY_ALIAS.pass"
 if [ ! -f "$KEYSTORE" ]; then
+  chmod 700 "$SIGNING_DIR"
   log "生成本项目专用本地测试签名密钥（$SIGNING_DIR，不随源码/APK 分发）"
   if [ ! -f "$PASSFILE" ]; then
     ( umask 077; printf '%s' "$(openssl rand -hex 24)" > "$PASSFILE" )

@@ -76,7 +76,7 @@ public final class PocketRuntime {
     private static final long PROOT_PROBE_TIMEOUT_MS = 15000;
     private static final long SH_PROBE_TIMEOUT_MS = 45000;
     private static final long NODE_PROBE_TIMEOUT_MS = 90000;
-    private static final String APP_VERSION = "0.2.2";
+    private static final String APP_VERSION = "0.2.3";
     private static final String META_PREFS = "roam_runtime_meta";
     private static final String KEY_LAST_VERSION_CODE = "last_version_code";
     private static final Pattern OWNER_LINK = Pattern.compile(
@@ -149,6 +149,11 @@ public final class PocketRuntime {
     private volatile long piBackupEndNanos = -1L;
     private volatile long piApplyStartNanos = -1L;
     private volatile long piApplyEndNanos = -1L;
+    private volatile long instantMs = -1L;
+    private volatile long piHomeMs = -1L;
+    private volatile long handoffMs = -1L;
+    private volatile long codingInputMs = -1L;
+    private volatile long codingSendMs = -1L;
     private volatile boolean useLink2Symlink = true;
     private volatile StartupTrace lastCompleteStartup = null;
     private volatile Thread cleanupThread = null;
@@ -244,6 +249,11 @@ public final class PocketRuntime {
         piBackupEndNanos = -1L;
         piApplyStartNanos = -1L;
         piApplyEndNanos = -1L;
+        instantMs = -1L;
+        piHomeMs = -1L;
+        handoffMs = -1L;
+        codingInputMs = -1L;
+        codingSendMs = -1L;
     }
 
     private static long segmentMs(long startNanos, long endNanos) {
@@ -297,6 +307,11 @@ public final class PocketRuntime {
             if (piApplyStartNanos > 0 && piApplyEndNanos > 0) {
                 b.piApplyMs = segmentMs(piApplyStartNanos, piApplyEndNanos);
             }
+            b.instantMs = instantMs;
+            b.piHomeMs = piHomeMs;
+            b.handoffMs = handoffMs;
+            b.codingInputMs = codingInputMs;
+            b.codingSendMs = codingSendMs;
         }
         return b.build();
     }
@@ -341,6 +356,96 @@ public final class PocketRuntime {
         if (changed) mutate("web-interactive", b -> {});
     }
 
+    /** Process start -> local instant desktop first interactive frame (measured by MainActivity). */
+    void noteInstantReady(long processToInstantMs) {
+        boolean changed = false;
+        synchronized (lock) {
+            if (processToInstantMs >= 0 && instantMs < 0) {
+                instantMs = processToInstantMs;
+                changed = true;
+            }
+        }
+        if (changed) mutate("instant-ready", b -> {});
+    }
+
+    /** Process start -> real Pi Home rendered and state matching local (truly ready). */
+    void notePiHomeReady(long processToPiHomeMs) {
+        boolean changed = false;
+        synchronized (lock) {
+            if (processToPiHomeMs >= 0 && piHomeMs < 0) {
+                piHomeMs = processToPiHomeMs;
+                changed = true;
+            }
+        }
+        if (changed) mutate("pi-home-ready", b -> {});
+    }
+
+    /** Process start -> real Pi Home actually shown (instant desktop hidden). */
+    void noteHandoff(long processToHandoffMs) {
+        boolean changed = false;
+        synchronized (lock) {
+            if (processToHandoffMs >= 0 && handoffMs < 0) {
+                handoffMs = processToHandoffMs;
+                changed = true;
+            }
+        }
+        if (changed) mutate("handoff", b -> {});
+    }
+
+    /** Click programming -> real Pi Coding composer editable. */
+    void noteCodingInput(long durationMs) {
+        if (durationMs < 0) return;
+        boolean changed = false;
+        synchronized (lock) {
+            if (codingInputMs != durationMs) {
+                codingInputMs = durationMs;
+                changed = true;
+                if (lastCompleteStartup != null) {
+                    StartupTrace.Builder b = new StartupTrace.Builder(lastCompleteStartup);
+                    b.codingInputMs = durationMs;
+                    lastCompleteStartup = b.build();
+                }
+            }
+        }
+        if (changed) {
+            StartupTrace lc = lastCompleteStartup;
+            if (lc != null) persistLastStartup(lc);
+            mutate("coding-input", b -> {});
+        }
+    }
+
+    /** Click programming -> real Pi Coding send-ready (composer + send + model ready). */
+    void noteCodingSend(long durationMs) {
+        if (durationMs < 0) return;
+        boolean changed = false;
+        synchronized (lock) {
+            if (codingSendMs != durationMs) {
+                codingSendMs = durationMs;
+                changed = true;
+                if (lastCompleteStartup != null) {
+                    StartupTrace.Builder b = new StartupTrace.Builder(lastCompleteStartup);
+                    b.codingSendMs = durationMs;
+                    lastCompleteStartup = b.build();
+                }
+            }
+        }
+        if (changed) {
+            StartupTrace lc = lastCompleteStartup;
+            if (lc != null) persistLastStartup(lc);
+            mutate("coding-send", b -> {});
+        }
+    }
+
+    /** Frozen startup snapshot accessor for status/metrics consumers. */
+    StartupTrace getLastCompleteStartup() { return lastCompleteStartup; }
+
+    /** Current live startup trace snapshot (monotonic; no I/O). */
+    StartupTrace snapshotStartupTrace() {
+        synchronized (lock) { return buildStartupTrace(System.nanoTime()); }
+    }
+
+    String currentStartupKind() { return startupKind; }
+
     private StartupTrace loadLastCompleteStartup() {
         try {
             Path p = lastStartupFile.toPath();
@@ -370,6 +475,11 @@ public final class PocketRuntime {
             b.piExtractMs = o.optLong("piExtractMs", StartupTrace.UNMEASURED);
             b.piBackupMs = o.optLong("piBackupMs", StartupTrace.UNMEASURED);
             b.piApplyMs = o.optLong("piApplyMs", StartupTrace.UNMEASURED);
+            b.instantMs = o.optLong("instantMs", StartupTrace.UNMEASURED);
+            b.piHomeMs = o.optLong("piHomeMs", StartupTrace.UNMEASURED);
+            b.handoffMs = o.optLong("handoffMs", StartupTrace.UNMEASURED);
+            b.codingInputMs = o.optLong("codingInputMs", StartupTrace.UNMEASURED);
+            b.codingSendMs = o.optLong("codingSendMs", StartupTrace.UNMEASURED);
             return b.build();
         } catch (Throwable ignored) {
             return null;

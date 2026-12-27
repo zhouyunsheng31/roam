@@ -126,3 +126,168 @@
 	color: #6d717c;
 	font-size: 13px;
 }
+
+/* ---------- Theme color setting ---------- */
+
+.hint {
+	margin: 4px 4px 8px;
+	color: #6d717c;
+	font-size: 13px;
+	line-height: 1.55;
+}
+
+.themeList {
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+	margin-block: 4px 2px;
+}
+
+.themeOption {
+	appearance: none;
+	display: flex;
+	align-items: center;
+	gap: 12px;
+	min-block-size: 54px;
+	padding: 8px 12px;
+	border: 0;
+	border-radius: 14px;
+	background: #f6f7f9;
+	color: #17181b;
+	font: inherit;
+	font-size: 15px;
+	text-align: start;
+	cursor: pointer;
+	-webkit-tap-highlight-color: transparent;
+	touch-action: manipulation;
+}
+
+.themeOption[data-selected] {
+	background: #e9edf1;
+}
+
+.themeOption:disabled {
+	opacity: 0.65;
+}
+
+.themeSwatch {
+	position: relative;
+	flex: none;
+	inline-size: 34px;
+	block-size: 34px;
+	border-radius: 50%;
+	background: linear-gradient(135deg, var(--option-light) 0 50%, var(--option-dark) 50% 100%);
+	border: 1px solid rgba(20, 24, 32, 0.12);
+}
+
+.themeSwatch i {
+	position: absolute;
+	inset: 11px;
+	border-radius: 50%;
+	background: var(--option-accent);
+}
+
+.themeName {
+	flex: 1;
+	font-weight: 600;
+}
+
+.themeCheck {
+	font-size: 16px;
+	font-weight: 700;
+	color: #17181b;
+}
+
+.rowSwatch {
+	position: relative;
+	display: block;
+	inline-size: 20px;
+	block-size: 20px;
+	border-radius: 50%;
+	background: var(--row-swatch, #dcecf7);
+	border: 1px solid rgba(20, 24, 32, 0.1);
+}
+
+.rowSwatch::after {
+	content: "";
+	position: absolute;
+	inset: 6px;
+	border-radius: 50%;
+	background: var(--row-swatch-accent, #2b7eb9);
+}
+
+/* ---------- Startup metrics reporting setting ---------- */
+
+.reportList {
+	margin: 2px 4px 8px;
+	padding-inline-start: 20px;
+	color: #4b515c;
+	font-size: 13px;
+	line-height: 1.65;
+}
+
+.switchRow {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 12px;
+	margin-block: 8px;
+	padding: 14px;
+	border-radius: 14px;
+	background: #f6f7f9;
+}
+
+.switchText {
+	min-inline-size: 0;
+}
+
+.switchTitle {
+	font-size: 15px;
+	font-weight: 650;
+	color: #17181b;
+}
+
+.switchSub {
+	margin-block-start: 2px;
+	font-size: 12.5px;
+	color: #6d717c;
+}
+
+.switch {
+	position: relative;
+	flex: none;
+	inline-size: 48px;
+	block-size: 28px;
+	padding: 0;
+	border: 0;
+	border-radius: 999px;
+	background: #d3d7de;
+	cursor: pointer;
+	transition: background-color 160ms ease;
+	-webkit-tap-highlight-color: transparent;
+	touch-action: manipulation;
+}
+
+.switch[data-enabled] {
+	background: #1f8a5b;
+}
+
+.switch span {
+	position: absolute;
+	top: 3px;
+	left: 3px;
+	inline-size: 22px;
+	block-size: 22px;
+	border-radius: 50%;
+	background: #ffffff;
+	transition: transform 160ms ease;
+}
+
+.switch[data-enabled] span {
+	transform: translateX(20px);
+}
+
+.switch:disabled {
+	opacity: 0.5;
+	cursor: default;
+}

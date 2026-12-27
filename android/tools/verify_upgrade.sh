@@ -9,8 +9,8 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-OLD_APK="${1:-$ROOT/dist/Roam-0.2.1.apk}"
-NEW_APK="${2:-$ROOT/dist/Roam-0.2.2.apk}"
+OLD_APK="${1:-$ROOT/dist/Roam-0.2.2.apk}"
+NEW_APK="${2:-$ROOT/dist/Roam-0.2.3.apk}"
 TOOLS="${ROAM_TOOLS:-$ROOT/.cache/tools}"
 BUILD_TOOLS="$TOOLS/build-tools"
 AAPT2="$BUILD_TOOLS/aapt2"
@@ -76,7 +76,7 @@ if [ -n "$OLD_PAYLOAD" ] && [ "$OLD_PAYLOAD" = "$NEW_PAYLOAD" ]; then
     ok "same payload archive (existing rootfs/extras reused; files/home preserved)"
   fi
 else
-  ok "payload changed ($OLD_PAYLOAD -> $NEW_PAYLOAD); 0.2.2 targeted piUpdate updates only Pi-owned components (incl. new base cache), old rootfs + files/home preserved"
+  ok "payload changed ($OLD_PAYLOAD -> $NEW_PAYLOAD); 0.2.3 targeted piUpdate updates only Pi-owned components (incl. new base cache), old rootfs + files/home preserved"
 fi
 NEW_PAYLOAD_DATA_SHA="$(unzip -p "$NEW_APK" assets/payload/roam-linux-arm64.tar.gz | sha256sum | awk '{print $1}')"
 [ "$NEW_PAYLOAD_DATA_SHA" = "$NEW_PAYLOAD" ] && ok "new APK payload bytes match its manifest archiveSha256" || bad "new APK payload bytes differ from manifest"
@@ -92,7 +92,7 @@ if not isinstance(hot,dict) or not hot.get('applied'):
     raise SystemExit(1)
 pv=str(m.get('payloadVersion',''))
 ao=m.get('applyOpt') or {}
-if pv.startswith('roam-pocket-0.2.2-'):
+if pv.startswith('roam-pocket-0.2.2-') or pv.startswith('roam-pocket-0.2.3-'):
     if not isinstance(ao,dict) or ao.get('applied') is not True or ao.get('markersSeen') is not True:
         raise SystemExit('applyOpt missing/not applied')
     base=ao.get('base') or {}
@@ -100,10 +100,25 @@ if pv.startswith('roam-pocket-0.2.2-'):
         raise SystemExit('applyOpt base cache not validated against staging ARM64 node_modules')
     if not isinstance(base.get('outputs'),int) or base.get('outputs') <= 0:
         raise SystemExit('applyOpt base outputs missing')
-print('piUpdateFiles=%d piUpdateRawBytes=%d hotApplyMarkers=%s,%s applyOpt=%s baseOutputs=%s validatedAgainst=%s' % (
+a23=m.get('applyOpt23') or {}
+if pv.startswith('roam-pocket-0.2.3-'):
+    if not isinstance(a23,dict) or a23.get('applied') is not True or a23.get('markersSeen') is not True:
+        raise SystemExit('applyOpt23 (boot-023 fast23) missing/not applied')
+    if (a23.get('patchMarkers') or {}).get('fast23') != '/* pi-roam-fast23-v1 */':
+        raise SystemExit('applyOpt23 fast23 patch marker mismatch')
+    b23=a23.get('base') or {}
+    if not isinstance(b23.get('outputs'),int) or b23.get('outputs') <= 0 or not isinstance(b23.get('packBytes'),int) or b23.get('packBytes') <= 0:
+        raise SystemExit('applyOpt23 base pack metadata missing')
+    w23=a23.get('worker') or {}
+    if w23.get('skipped') is not False or not w23.get('added') or len(w23.get('added') or []) != w23.get('expectedWorkers'):
+        raise SystemExit('applyOpt23 worker facets missing/skipped')
+    if [f.get('path') for f in (a23.get('files') or []) if f.get('path')=='opt/pi-roam-cache/fast23/base.pack'] != ['opt/pi-roam-cache/fast23/base.pack']:
+        raise SystemExit('applyOpt23 base.pack not in files')
+print('piUpdateFiles=%d piUpdateRawBytes=%d hotApplyMarkers=%s,%s applyOpt=%s baseOutputs=%s validatedAgainst=%s applyOpt23=%s packBytes=%s workerAdded=%s' % (
     len(pu['files']), int(pu.get('uncompressedBytes',0)),
     hot.get('patchMarker',''), hot.get('cliPatchMarker',''),
-    ao.get('applied'), (ao.get('base') or {}).get('outputs'), (ao.get('base') or {}).get('validatedAgainst')))
+    ao.get('applied'), (ao.get('base') or {}).get('outputs'), (ao.get('base') or {}).get('validatedAgainst'),
+    a23.get('applied'), (a23.get('base') or {}).get('packBytes'), len((a23.get('worker') or {}).get('added') or [])))
 PYCHK
 then
   ok "new APK manifest carries piUpdate component plan + hotApply double-patch + applyOpt base-cache metadata for targeted upgrade"

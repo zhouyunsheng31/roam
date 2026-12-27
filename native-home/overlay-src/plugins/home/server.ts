@@ -3,33 +3,35 @@
 // things store's offerDefaultApp patch in this runtime).
 
 import {
+	type Ctx,
 	defineFacet,
 	eq,
 	type FacetHost,
-	invalid,
 	json,
 	method,
 	obj,
 	type PiRoamPrincipal,
 	queries,
 	query,
+	sleep,
 	type Static,
 } from "@earendil-works/pi-roam/v1";
 import { contribute } from "@earendil-works/pi-roam/v1";
-import { Things, thingServer } from "@earendil-works/pi-roam/v1/server";
+import { OneThing, Things, thingServer } from "@earendil-works/pi-roam/v1/server";
 import {
+	DEFAULT_THEME_COLOR,
 	HomeObserve,
 	HomeState,
 	HomeStateId,
 	HomeStateKind,
 	HomeStateUpdate,
 	INITIAL_HOME_STATE,
-	type LauncherPage,
-	type LauncherPages,
-	type ObservedApps,
-	type Wallpaper,
 } from "./contract.ts";
+import { InstantSync, PENDING_CHANGE_FIELDS, PENDING_POLL_MS } from "./instant-sync.ts";
+import { applyObserve, applyUpdate, normalizeApps, normalizePages, normalizeWallpaper } from "./normalize.ts";
 import { homePlugin } from "./plugin.ts";
+
+export { applyObserve, applyUpdate, normalizeApps, normalizePages, normalizeWallpaper } from "./normalize.ts";
 
 /** One row per desktop state thing: its whole state, versioned (a JSON column, schema-checked). */
 const Rows = homePlugin.table("state", {
@@ -61,7 +63,7 @@ export const HomeStore = homePlugin.local("state-store", {
 });
 
 /** Serves the store and the kind on `host`. */
-export function serveHomeState(host: FacetHost<PiRoamPrincipal>): void {
+export function serveHomeState(host: FacetHost<PiRoamPrincipal>, instantSync?: InstantSync): void {
 	host.serve(HomeStore, (_params, self) => {
 		const rows = self.table(Rows);
 		return {
@@ -109,17 +111,27 @@ export function serveHomeState(host: FacetHost<PiRoamPrincipal>): void {
 				version: () => self.derive([state()], ([s]) => s.version),
 				theme: () => self.derive([state()], ([s]) => s.theme),
 				avatar: () => self.derive([state()], ([s]) => s.avatar),
+				themeColor: () => self.derive([state()], ([s]) => s.themeColor ?? DEFAULT_THEME_COLOR),
 				wallpaper: () => self.derive([state()], ([s]) => s.wallpaper),
 				pages: () => self.derive([state()], ([s]) => s.pages),
 				apps: () => self.derive([state()], ([s]) => s.apps),
-				update: (update, ctx) => store.update({ desktop: thing, update }, ctx),
-				observe: (observe, ctx) => store.observe({ desktop: thing, observe }, ctx),
+				update: async (update, ctx) => {
+					const next = await store.update({ desktop: thing, update }, ctx);
+					instantSync?.recordState(next);
+					return next;
+				},
+				observe: async (observe, ctx) => {
+					const next = await store.observe({ desktop: thing, observe }, ctx);
+					instantSync?.recordState(next);
+					return next;
+				},
 			};
 		},
 		/** The seeded thing's first state, before the commit that makes it. */
 		making: async ({ thing, input }, ctx) => {
 			void input;
 			await (await ctx.get(HomeStore, {})).set({ desktop: thing, state: INITIAL_HOME_STATE }, ctx);
+			instantSync?.recordState(INITIAL_HOME_STATE);
 		},
 		/** Its row goes with it. Safe to repeat. */
 		deleted: async (thing, ctx) => {
@@ -128,102 +140,108 @@ export function serveHomeState(host: FacetHost<PiRoamPrincipal>): void {
 	});
 }
 
-/** Cleans a wallpaper value; invalid data is refused, writing nothing. */
-export function normalizeWallpaper(wallpaper: Static<typeof Wallpaper>): Static<typeof Wallpaper> {
-	if (wallpaper.kind === "theme") return { kind: "theme" };
-	if (wallpaper.kind === "preset") return { kind: "preset", id: wallpaper.id };
-	const dataUrl = wallpaper.dataUrl.trim();
-	if (!dataUrl.startsWith("data:image/") || dataUrl.length > 4_000_000) {
-		throw invalid("args", "pi.home: wallpaper.dataUrl must be an image data URL under 4 MB");
-	}
-	const name = wallpaper.name?.trim().slice(0, 80);
-	return name ? { kind: "custom", dataUrl, name } : { kind: "custom", dataUrl };
+/** Whether a stored page list holds any placed icon (empty `[]` or all-empty pages mean no saved layout yet). */
+function hasStoredLayout(pages: readonly (readonly (string | null)[])[]): boolean {
+	return pages.some((page) => page.some((cell) => typeof cell === "string" && cell.length > 0));
 }
 
-/** Cleans a sparse page layout: 16 cells per page, unique non-empty app ids, at most 12 pages. */
-export function normalizePages(pages: readonly LauncherPage[]): LauncherPages {
-	if (pages.length > 12) throw invalid("args", "pi.home: at most 12 desktop pages");
-	const seen = new Set<string>();
-	return pages.map((page) => {
-		if (page.length > 16) throw invalid("args", "pi.home: a desktop page holds at most 16 cells");
-		const cells: (string | null)[] = [];
-		for (let i = 0; i < 16; i++) {
-			const value = page[i] ?? null;
-			if (value === null) {
-				cells.push(null);
-				continue;
-			}
-			const id = value.trim();
-			if (id.length === 0) {
-				cells.push(null);
-				continue;
-			}
-			if (id.length > 256) throw invalid("args", "pi.home: an app id is at most 256 characters");
-			if (seen.has(id)) {
-				cells.push(null);
-				continue;
-			}
-			seen.add(id);
-			cells.push(id);
-		}
-		return cells;
-	});
-}
-
-/** Cleans the observed app registry snapshot: non-empty ids and titles, unique ids, at most 64 entries. */
-export function normalizeApps(apps: Static<typeof ObservedApps>): Static<typeof ObservedApps> {
-	if (apps.length > 64) throw invalid("args", "pi.home: at most 64 observed apps");
-	const seen = new Set<string>();
-	const out: { id: string; title: string; listed: boolean }[] = [];
-	for (const app of apps) {
-		const id = app.id.trim();
-		if (id.length === 0 || id.length > 256) throw invalid("args", "pi.home: an observed app id must be 1..256 characters");
-		if (seen.has(id)) continue;
-		seen.add(id);
-		const title = app.title.trim().slice(0, 200) || id;
-		out.push({ id, title, listed: app.listed });
-	}
-	return out;
-}
-
-/** Applies the page's registry observation with the same version check and one increment. */
-export function applyObserve(
-	current: Static<typeof HomeState>,
-	observe: Static<typeof HomeObserve>,
-): Static<typeof HomeState> {
-	if (observe.expectedVersion !== current.version) {
-		throw invalid(
-			"args",
-			`pi.home: version conflict: expected ${observe.expectedVersion}, currentVersion: ${current.version}`,
-		);
-	}
-	return { ...current, apps: normalizeApps(observe.apps), version: current.version + 1 };
+/** Whether an update failure is the version-conflict error (pending application retries once with the fresh version). */
+function isVersionConflict(error: unknown): boolean {
+	const message = error instanceof Error ? error.message : String(error);
+	return /version conflict|currentVersion/i.test(message);
 }
 
 /**
- * Applies `update` to `current`: checks `expectedVersion`, normalizes what is given, increments `version` once and
- * returns the new state. Throws (writing nothing) on a version conflict or an invalid value.
+ * The instant-desktop data plane (instant-start/CONTRACT.md §4): mirrors the authoritative Pi desktop state into
+ * `<HOME>/.roam/instant-desktop.json` and applies newer Android pending edits from `instant-pending.json` (avatar,
+ * wallpaper and pages only; never themeColor, sessions, drafts or routes). Runs on the Pi server while the plugin is
+ * live: bounds its reads to a 500ms stat and swallows every local file error.
  */
-export function applyUpdate(
-	current: Static<typeof HomeState>,
-	update: Static<typeof HomeStateUpdate>,
-): Static<typeof HomeState> {
-	if (update.expectedVersion !== current.version) {
-		throw invalid(
-			"args",
-			`pi.home: version conflict: expected ${update.expectedVersion}, currentVersion: ${current.version}`,
-		);
+async function instantSyncLoop(ctx: Ctx<PiRoamPrincipal>, sync: InstantSync): Promise<void> {
+	const one = await ctx.get(OneThing, { kind: HomeStateKind.name });
+	const store = await ctx.get(HomeStore, {});
+	try {
+		while (!(ctx.abortSignal?.aborted ?? false)) {
+			try {
+				const desktop = one.thing.value;
+				if (desktop !== "") {
+					const page = await store.current.ofDesktop.page({ desktop }, 1, ctx);
+					const current = page.items[0];
+					if (current !== undefined) {
+						const read = sync.inspectPending();
+						if (read.kind === "apply") {
+							let applied = false;
+							for (let attempt = 0; attempt < 2 && !applied; attempt++) {
+								const latest =
+									attempt === 0
+										? current
+										: (await store.current.ofDesktop.page({ desktop }, 1, ctx)).items[0];
+								if (latest === undefined) break;
+								try {
+									// Legacy pending files (no `changed`) replace all three fields. Newer files name the
+									// fields the local edit changed: other fields keep Pi's current value, so a local
+									// drag merges with an AI wallpaper change; the same field's latest user edit wins.
+									const changed = read.pending.changed ?? PENDING_CHANGE_FIELDS;
+									const update: {
+										expectedVersion: number;
+										avatar?: Static<typeof HomeState>["avatar"];
+										wallpaper?: Static<typeof HomeState>["wallpaper"];
+										pages?: Static<typeof HomeState>["pages"];
+									} = { expectedVersion: latest.version };
+									if (changed.includes("avatar")) update.avatar = read.pending.avatar;
+									if (changed.includes("wallpaper")) update.wallpaper = read.pending.wallpaper;
+									if (changed.includes("pages")) {
+										update.pages = read.pending.pages;
+									} else if (!hasStoredLayout(latest.pages) && hasStoredLayout(read.pending.pages)) {
+										// Cold install: Pi has never saved a layout (pages=[]), and the pending file only
+										// names a wallpaper/avatar change though its full state carries the real rendered
+										// layout (the instant Launcher's default/custom slots). Adopt that layout once so
+										// HomeState, the snapshot and the rendered DOM agree; a Pi layout that already
+										// holds user icons is never replaced when pages is not a locally changed field.
+										update.pages = read.pending.pages;
+									}
+									const next = await store.update({ desktop, update }, ctx);
+									sync.recordState(next, {
+										seq: read.pending.seq,
+										...(read.pending.page === undefined ? {} : { page: read.pending.page }),
+									});
+									// Do not mark the pending file seen here: Android may replace it with a newer seq while
+									// this update commits. The next 500ms pass sees the same seq as stale (≤ appliedSeq) or
+									// picks up the newer file; nothing newer is ever skipped.
+									applied = true;
+								} catch (error) {
+									// One retry with a fresh version; other failures wait for the next pass.
+									if (attempt === 1 || !isVersionConflict(error)) break;
+								}
+							}
+						} else {
+							// No pending to apply: keep the snapshot aligned with the authoritative state (first pass,
+							// ignored/invalid pending file, or a state change made without the update hook).
+							sync.ensureSnapshot(current);
+						}
+					}
+				}
+			} catch {
+				// A transient store/query error: try again on the next pass.
+			}
+			await sleep(PENDING_POLL_MS, ctx);
+		}
+	} finally {
+		try {
+			(one as { release?: () => void }).release?.();
+		} catch {
+			// ignore
+		}
+		try {
+			(store as { release?: () => void }).release?.();
+		} catch {
+			// ignore
+		}
 	}
-	const next: Static<typeof HomeState> = { ...current };
-	if (update.theme !== undefined) next.theme = update.theme;
-	if (update.avatar !== undefined) next.avatar = update.avatar;
-	if (update.wallpaper !== undefined) next.wallpaper = normalizeWallpaper(update.wallpaper);
-	if (update.pages !== undefined) next.pages = normalizePages(update.pages);
-	next.version = current.version + 1;
-	return next;
 }
 
 export default defineFacet((host) => {
+	const instantSync = new InstantSync();
 	// One pass when it goes live: a pass that fails runs again after its backoff. The things-store patch replaces
 	// a legacy `roam.desktop.app` default with Home, so an old installed desktop cannot keep the home page.
 	contribute(host, homePlugin.id("default"), (self) => {
@@ -231,6 +249,16 @@ export default defineFacet((host) => {
 			await (await ctx.get(Things, {})).offerDefaultApp({ app: "pi.home.app" }, ctx);
 		});
 	});
-	serveHomeState(host);
+	// The instant-desktop mirror and pending applier (only when Home is live).
+	contribute(host, homePlugin.id("instant-sync"), (self) => {
+		self.onLive(async (ctx) => {
+			try {
+				await instantSyncLoop(ctx, instantSync);
+			} catch {
+				// Context aborted (reload/stop) or the loop failed: the mirror is best-effort and never breaks Pi.
+			}
+		});
+	});
+	serveHomeState(host, instantSync);
 });
 

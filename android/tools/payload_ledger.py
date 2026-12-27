@@ -34,6 +34,19 @@ BASE_CACHE_DIR = "opt/pi-roam-cache/base"
 BASE_MANIFEST = BASE_CACHE_DIR + "/manifest.json"
 BASE_LOADER = BASE_CACHE_DIR + "/loader.mjs"
 FACET_OPT_MODULE = "opt/pi-roam-cache/facet-cache-opt.mjs"
+FAST23_DIR = "opt/pi-roam-cache/fast23"
+FAST23_MANIFEST = FAST23_DIR + "/manifest.json"
+FAST23_PACK = FAST23_DIR + "/base.pack"
+FAST23_STATE = FAST23_DIR + "/state.mjs"
+FAST23_LOADER = FAST23_DIR + "/base_loader23.mjs"
+FAST23_FACET_MODULE = "opt/pi-roam-cache/facet-cache-23.mjs"
+FAST23_MARK = "/* pi-roam-fast23-v1 */"
+FAST23_NEEDLE_BASE = b"fast23/base_loader23.mjs"
+FAST23_NEEDLE_FACET = b"facet-cache-23.mjs"
+FAST23_NEEDLE_WORKER = b"PI_ROAM_PREWARM_WORKER23"
+FAST23_MAX_FILES = 6000
+FAST23_MAX_BYTES = 64 * 1024 * 1024
+
 APPLY_OPT_MARK_BASE = "/* pi-roam-base-cache-v1 */"
 APPLY_OPT_MARK_FACET = "/* pi-roam-facet-cache-opt-v1 */"
 APPLY_OPT_MARK_IDENTITY = "/* pi-roam-loopback-identity-v1 */"
@@ -115,6 +128,10 @@ def check_main_patches(main_bytes):
     base_frag = b'REAL_ROOT+"-cache/base/loader.mjs"' in main_bytes
     facet_opt_frag = b'REAL_ROOT+"-cache/facet-cache-opt.mjs"' in main_bytes
     identity_frag = b'request2.provenance?.kind==="local"?null:request2.headers.get("accept-encoding")' in main_bytes
+    fast23_mark = main_bytes.count(FAST23_MARK.encode("utf-8"))
+    fast23_base = FAST23_NEEDLE_BASE in main_bytes
+    fast23_facet = FAST23_NEEDLE_FACET in main_bytes
+    fast23_worker = FAST23_NEEDLE_WORKER in main_bytes
     return {
         "prewarmMarkerCount": pre_mark,
         "prewarmHookFragment": pre_frag,
@@ -130,6 +147,10 @@ def check_main_patches(main_bytes):
         "applyBaseFragment": base_frag,
         "applyFacetOptFragment": facet_opt_frag,
         "applyIdentityFragment": identity_frag,
+        "fast23MarkerCount": fast23_mark,
+        "fast23BaseFragment": fast23_base,
+        "fast23FacetFragment": fast23_facet,
+        "fast23WorkerFragment": fast23_worker,
     }
 
 
@@ -153,6 +174,56 @@ def check_apply_opt_patch(main_bytes):
             and info["applyBaseFragment"]
             and info["applyFacetOptFragment"]
             and info["applyIdentityFragment"])
+
+
+def check_fast23_patch(main_bytes):
+    info = check_main_patches(main_bytes)
+    return (check_apply_opt_patch(main_bytes)
+            and info["fast23MarkerCount"] == 1
+            and info["fast23BaseFragment"]
+            and info["fast23FacetFragment"]
+            and info["fast23WorkerFragment"])
+
+
+def validate_fast23_manifest_obj(fm, base, where):
+    """Cross-checks the fast23 manifest (pack + outputs offsets) against its summary."""
+    if not isinstance(fm, dict) or fm.get("schema") != 1:
+        die("fast23 manifest schema invalid in %s" % where)
+    if not isinstance(fm.get("meta"), dict) or not isinstance(fm.get("base"), dict):
+        die("fast23 manifest meta/base invalid in %s" % where)
+    meta = fm["meta"]
+    if (meta.get("schema") != 1 or meta.get("entry") != "/opt/pi-roam/dist/src/web/page.js"
+            or meta.get("platform") != "browser" or meta.get("prefix") != "/_chord/web/"
+            or meta.get("conditions") != [] or meta.get("cwd") != "/root"
+            or meta.get("nodeOptions") != "" or meta.get("execArgv") != []
+            or not str(meta.get("node", "")).startswith("v") or meta.get("tsconfig") is not None):
+        die("fast23 manifest runtime meta mismatch in %s: %r" % (where, meta))
+    if fm["base"].get("hash") != base.get("baseHash"):
+        die("fast23 manifest baseHash mismatch in %s" % where)
+    pack = fm.get("pack")
+    if not isinstance(pack, dict) or pack.get("path") != "/opt/pi-roam-cache/fast23/base.pack":
+        die("fast23 manifest pack metadata invalid in %s" % where)
+    if pack.get("bytes") != base.get("packBytes") or pack.get("sha256") != base.get("packSha256"):
+        die("fast23 manifest pack bytes/sha mismatch in %s" % where)
+    outputs = fm.get("outputs")
+    if not isinstance(outputs, list) or len(outputs) != base.get("outputs"):
+        die("fast23 manifest outputs count mismatch in %s" % where)
+    offset = 0
+    for o in outputs:
+        if not isinstance(o, list) or len(o) != 5:
+            die("bad fast23 output entry in %s" % where)
+        opath, mime, off, size, digest = o
+        if (not isinstance(opath, str) or not opath.startswith("/_chord/web/")
+                or not isinstance(off, int) or off != offset or off < 0
+                or not isinstance(size, int) or size < 0 or len(str(digest)) != 64):
+            die("fast23 output entry invalid/offset mismatch in %s: %r" % (where, o))
+        offset += size
+    if offset != pack.get("bytes"):
+        die("fast23 output offsets do not cover pack bytes in %s" % where)
+    for key in ("inputs", "dirs", "packageJsons"):
+        arr = fm.get(key)
+        if not isinstance(arr, list) or len(arr) != base.get(key):
+            die("fast23 manifest %s count mismatch in %s" % (key, where))
 
 
 def collect_extra_plugins(extra_json_path, staging):
@@ -285,12 +356,31 @@ def cmd_record(args):
     patch_info = check_main_patches(main_final_bytes) if main_final_bytes else {}
     prewarm_marker_seen = bool(patch_info.get("prewarmMarkerCount", 0)) and bool(patch_info.get("prewarmHookFragment"))
 
+    # boot-023 summary is loaded early: it runs after hot/prewarm, so the cache scan
+    # below includes its 31 worker facets while hot-apply saw only the prewarm count.
+    f23_pre = None
+    f23_added_pre = []
+    if getattr(args, "apply_opt23_applied", "0") == "1" and getattr(args, "apply_opt23_result", "") and os.path.isfile(args.apply_opt23_result):
+        try:
+            f23_pre = json.load(open(args.apply_opt23_result, encoding="utf-8"))
+            if isinstance(f23_pre, dict) and f23_pre.get("applied") is True:
+                w0 = f23_pre.get("worker") or {}
+                if w0.get("skipped") is False and isinstance(w0.get("added"), list):
+                    f23_added_pre = list(w0["added"])
+        except Exception as e:
+            die("cannot read apply-opt23 result: " + str(e))
+    fast23_worker_added_count = len(f23_added_pre)
+
     result = {}
     if args.prewarm_result and os.path.isfile(args.prewarm_result):
         try:
             result = json.load(open(args.prewarm_result, encoding="utf-8"))
         except Exception as e:
             die("cannot read prewarm result: " + str(e))
+    if applied and result and isinstance(result.get("cache_files"), int):
+        if result["cache_files"] != len(cache_entries) - fast23_worker_added_count:
+            die("prewarm result cache_files (%r) != scanned cache (%d) - fast23 worker facets (%d)" % (
+                result.get("cache_files"), len(cache_entries), fast23_worker_added_count))
 
     if applied:
         if not cache_entries:
@@ -339,15 +429,25 @@ def cmd_record(args):
         if hot["action"] not in ("patched", "already-patched"):
             die("hot-apply result action invalid: %r" % (hot["action"],))
         if applied:
-            if (hot["prewarmMarkerSeen"] and hot["prewarmCacheFilesAtRun"] == len(cache_entries)):
+            prewarm_count_at_hot = len(cache_entries) - fast23_worker_added_count
+            if (hot["prewarmMarkerSeen"] and hot["prewarmCacheFilesAtRun"] == prewarm_count_at_hot):
                 hot["prewarmCompatible"] = True
             else:
-                die("hot-apply run after prewarm incompatible: prewarm_marker=%r cache_files=%r (actual cache=%d)" % (
-                    hot["prewarmMarkerSeen"], hot["prewarmCacheFilesAtRun"], len(cache_entries)))
+                die("hot-apply run after prewarm incompatible: prewarm_marker=%r cache_files=%r (prewarm cache=%d, scanned=%d, fast23_added=%d)" % (
+                    hot["prewarmMarkerSeen"], hot["prewarmCacheFilesAtRun"], prewarm_count_at_hot,
+                    len(cache_entries), fast23_worker_added_count))
         else:
             hot["prewarmCompatible"] = bool(hot["action"] in ("patched", "already-patched"))
 
     # --- apply-opt (0.2.2 base cache + optimized facet cache + loopback identity) ---
+    # When boot-023 runs afterwards it changes main.js again; boot-022's finalSha is then the
+    # intermediate hash equal to applyOpt23.mainJs.sourceSha256, not the shipped final hash.
+    apply_final_expected_sha = main_final_sha
+    if (getattr(args, "apply_opt23_applied", "0") == "1" and isinstance(f23_pre, dict)
+            and f23_pre.get("applied") is True):
+        src23 = str((f23_pre.get("mainJs") or {}).get("sourceSha256", ""))
+        if len(src23) == 64:
+            apply_final_expected_sha = src23
     apply_applied = args.apply_opt_applied == "1"
     apply_opt = {
         "applied": False,
@@ -357,7 +457,7 @@ def cmd_record(args):
                          "loopbackIdentity": APPLY_OPT_MARK_IDENTITY},
         "markersSeen": False,
         "mainJsBeforeSha256": "",
-        "mainJsFinalSha256": main_final_sha,
+        "mainJsFinalSha256": "",
         "base": {},
         "facetOpt": {},
         "files": [],
@@ -376,8 +476,11 @@ def cmd_record(args):
         if not check_apply_opt_patch(main_final_bytes):
             die("apply-opt applied but final main.js lacks exact base-cache/facet-opt/loopback markers: %r" % (patch_info,))
         main_js = ar.get("mainJs") or {}
-        if main_js.get("finalSha256") != main_final_sha:
-            die("apply-opt mainJs.finalSha256 does not match staged dist/main.js")
+        if main_js.get("finalSha256") != apply_final_expected_sha:
+            die("apply-opt mainJs.finalSha256 does not match staged dist/main.js%s" % (
+                " (expected boot-022 output = applyOpt23 source)" if apply_final_expected_sha != main_final_sha else ""))
+        apply_opt["mainJsFinalSha256"] = apply_final_expected_sha
+        apply_opt["mainJsBeforeSha256"] = str(main_js.get("sourceSha256", ""))
         for mk in ("prewarm", "baseCache", "facetOpt", "loopbackIdentity"):
             if (main_js.get("markers") or {}).get(mk) is not True:
                 die("apply-opt mainJs marker not true: " + mk)
@@ -419,7 +522,7 @@ def cmd_record(args):
             if not os.path.isfile(full) or os.path.getsize(full) != b or sha_file(full) != h:
                 die("apply-opt summary file mismatch in staging: " + p)
             if p == MAIN_JS:
-                if h != main_final_sha:
+                if h != apply_final_expected_sha:
                     die("apply-opt main.js hash mismatch")
                 continue
             if p.startswith(CACHE_DIR + "/"):
@@ -498,7 +601,7 @@ def cmd_record(args):
             "patchMarkers": apply_opt["patchMarkers"],
             "markersSeen": True,
             "mainJsBeforeSha256": str(main_js.get("sourceSha256", "")),
-            "mainJsFinalSha256": main_final_sha,
+            "mainJsFinalSha256": apply_final_expected_sha,
             "base": {
                 "cacheDir": BASE_CACHE_DIR,
                 "baseHash": str(base.get("baseHash", "")),
@@ -519,6 +622,181 @@ def cmd_record(args):
         }
     elif check_apply_opt_patch(main_final_bytes):
         die("final main.js contains apply-opt markers but applyOpt.applied is false")
+
+    cache_entries_map = {e["path"]: e for e in cache_entries}
+
+    # --- boot-023 fast23 (verified metadata state + base pack + worker facets) ---
+    apply23_applied = getattr(args, "apply_opt23_applied", "0") == "1"
+    apply_opt23 = {
+        "applied": False,
+        "script": "boot-023/apply_opt23.py",
+        "scriptSha256": sha_file(args.apply_opt23_script) if args.apply_opt23_script and os.path.isfile(args.apply_opt23_script) else "",
+        "patchMarkers": {"fast23": FAST23_MARK},
+        "markersSeen": False,
+        "mainJsFinalSha256": main_final_sha,
+        "base": {},
+        "worker": {},
+        "files": [],
+    }
+    if apply23_applied:
+        if not apply_opt23["scriptSha256"]:
+            die("apply-opt23 applied but script hash missing: " + repr(args.apply_opt23_script))
+        if not args.apply_opt23_result or not os.path.isfile(args.apply_opt23_result):
+            die("apply-opt23 applied but result summary missing: " + repr(args.apply_opt23_result))
+        f23 = f23_pre
+        if f23 is None:
+            try:
+                f23 = json.load(open(args.apply_opt23_result, encoding="utf-8"))
+            except Exception as e:
+                die("cannot read apply-opt23 result: " + str(e))
+        if f23.get("schema") != 1 or f23.get("applied") is not True:
+            die("apply-opt23 result schema/applied invalid")
+        if not check_fast23_patch(main_final_bytes):
+            die("apply-opt23 applied but final main.js lacks exact fast23 markers/hooks: %r" % (patch_info,))
+        main_js23 = f23.get("mainJs") or {}
+        if main_js23.get("finalSha256") != main_final_sha:
+            die("apply-opt23 mainJs.finalSha256 does not match staged dist/main.js")
+        if apply_applied and main_js23.get("sourceSha256") != apply_final_expected_sha:
+            die("apply-opt23 mainJs.sourceSha256 does not match boot-022 applyOpt finalSha256")
+        for mk in ("prewarm", "baseCache", "facetOpt", "fast23"):
+            if (main_js23.get("markers") or {}).get(mk) is not True:
+                die("apply-opt23 mainJs marker not true: " + mk)
+        base23 = f23.get("base") or {}
+        if base23.get("manifest") != FAST23_MANIFEST or base23.get("pack") != FAST23_PACK:
+            die("apply-opt23 base paths invalid")
+        if not isinstance(base23.get("outputs"), int) or base23.get("outputs") <= 0:
+            die("apply-opt23 base.outputs missing/zero")
+        if apply_applied and int(base23.get("outputs")) != int(((apply_opt.get("base") or {}).get("outputs", -1))):
+            die("apply-opt23 base.outputs (%r) does not match boot-022 applyOpt base.outputs (%r)" % (
+                base23.get("outputs"), (apply_opt.get("base") or {}).get("outputs")))
+        for k in ("outputs", "inputs", "dirs", "tools", "packageJsons"):
+            if not isinstance(base23.get(k), int) or base23.get(k) < 0:
+                die("apply-opt23 base.%s missing/invalid" % k)
+        for k in ("inputs", "dirs", "packageJsons"):
+            if base23.get(k) <= 0:
+                die("apply-opt23 base.%s missing/zero" % k)
+        man_path = os.path.join(staging, FAST23_MANIFEST)
+        pack_path = os.path.join(staging, FAST23_PACK)
+        man_sha = sha_file(man_path) if os.path.isfile(man_path) else ""
+        if len(man_sha) != 64 or man_sha != base23.get("manifestSha256"):
+            die("apply-opt23 fast23 manifest missing/hash mismatch")
+        if (not os.path.isfile(pack_path) or os.path.getsize(pack_path) != base23.get("packBytes")
+                or sha_file(pack_path) != base23.get("packSha256")):
+            die("apply-opt23 base.pack missing/size/hash mismatch")
+        try:
+            fm23 = json.load(open(man_path, encoding="utf-8"))
+        except Exception as e:
+            die("cannot read fast23 manifest: " + str(e))
+        validate_fast23_manifest_obj(fm23, base23, "staging")
+        worker23 = f23.get("worker") or {}
+        if worker23.get("skipped") is not False:
+            die("apply-opt23 worker facets prewarm was skipped (required for formal 0.2.3 builds)")
+        expected_workers = worker23.get("expectedWorkers")
+        added = worker23.get("added")
+        if not isinstance(expected_workers, int) or expected_workers <= 0:
+            die("apply-opt23 worker.expectedWorkers missing")
+        if not isinstance(added, list) or len(added) != expected_workers:
+            die("apply-opt23 worker.added count != expectedWorkers")
+        if (worker23.get("counts") or {}).get("worker") != expected_workers:
+            die("apply-opt23 worker.counts.worker mismatch")
+        if worker23.get("changed"):
+            die("apply-opt23 changed pre-existing facet cache entries: %r" % (worker23.get("changed")[:3],))
+        added_paths = set()
+        for rel in added:
+            rel = str(rel)
+            if (not rel or rel.startswith("/") or ".." in rel.split("/")
+                    or len(rel) != 134 or rel[64] != "/" or not rel.endswith(".json")
+                    or any(c not in "0123456789abcdef" for c in rel[:64] + rel[65:129])):
+                die("apply-opt23 worker.added bad relative facet path: %r" % (rel,))
+            added_paths.add(CACHE_DIR + "/" + rel)
+        if len(added_paths) != len(added):
+            die("apply-opt23 worker.added has duplicates")
+        f23_files = f23.get("files")
+        if not isinstance(f23_files, list) or not f23_files:
+            die("apply-opt23 files list missing/empty")
+        if len(f23_files) != f23.get("fileCount"):
+            die("apply-opt23 fileCount mismatch")
+        if sum(int(x.get("bytes", -1)) for x in f23_files) != f23.get("totalBytes"):
+            die("apply-opt23 totalBytes mismatch")
+        if len(f23_files) > FAST23_MAX_FILES or f23.get("totalBytes", 0) > FAST23_MAX_BYTES:
+            die("apply-opt23 exceeds caps: files=%d bytes=%d" % (len(f23_files), f23.get("totalBytes", 0)))
+        allowed_mods = {FAST23_STATE, FAST23_LOADER, FAST23_MANIFEST, FAST23_PACK, FAST23_FACET_MODULE}
+        f23_map = {}
+        seen_main23 = False
+        facets_in_summary = set()
+        for f in f23_files:
+            if not isinstance(f, dict):
+                die("bad apply-opt23 file entry")
+            p = str(f.get("path", ""))
+            b = f.get("bytes")
+            h = str(f.get("sha256", ""))
+            if (not p or p.startswith("/") or ".." in p.split("/")
+                    or not isinstance(b, int) or b < 0 or len(h) != 64):
+                die("bad apply-opt23 file entry: %r" % (p,))
+            full = os.path.join(staging, p)
+            if not os.path.isfile(full) or os.path.getsize(full) != b or sha_file(full) != h:
+                die("apply-opt23 summary file mismatch in staging: " + p)
+            if p == MAIN_JS:
+                if h != main_final_sha:
+                    die("apply-opt23 main.js hash mismatch")
+                seen_main23 = True
+                continue
+            if p in allowed_mods:
+                if p in f23_map or p in cache_entries_map:
+                    die("duplicate apply-opt23 plan file: " + p)
+                f23_map[p] = {"path": p, "bytes": b, "sha256": h}
+                continue
+            if p in added_paths:
+                ce = cache_entries_map.get(p)
+                if ce is None or ce.get("sha256") != h or ce.get("bytes") != b:
+                    die("apply-opt23 worker facet does not match staged facets cache: " + p)
+                facets_in_summary.add(p)
+                continue
+            die("apply-opt23 file outside allowed fast23 paths: " + p)
+        if not seen_main23:
+            die("apply-opt23 files missing main.js")
+        for req in allowed_mods:
+            if req not in f23_map:
+                die("apply-opt23 files missing required path: " + req)
+        if facets_in_summary != added_paths:
+            die("apply-opt23 worker facets missing from summary files")
+        apply_opt23 = {
+            "applied": True,
+            "script": "boot-023/apply_opt23.py",
+            "scriptSha256": apply_opt23["scriptSha256"],
+            "patchMarkers": {"fast23": FAST23_MARK},
+            "markersSeen": True,
+            "mainJsSourceSha256": str(main_js23.get("sourceSha256", "")),
+            "mainJsBeforeSha256": str(main_js23.get("sourceSha256", "")),
+            "mainJsFinalSha256": main_final_sha,
+            "base": {
+                "manifest": FAST23_MANIFEST,
+                "manifestSha256": man_sha,
+                "pack": FAST23_PACK,
+                "packSha256": str(base23.get("packSha256", "")),
+                "packBytes": int(base23.get("packBytes", 0)),
+                "outputs": int(base23.get("outputs", 0)),
+                "inputs": int(base23.get("inputs", 0)),
+                "dirs": int(base23.get("dirs", 0)),
+                "tools": int(base23.get("tools", 0)),
+                "packageJsons": int(base23.get("packageJsons", 0)),
+                "baseHash": str(base23.get("baseHash", "")),
+            },
+            "worker": {
+                "skipped": False,
+                "expectedWorkers": expected_workers,
+                "counts": {str(k): int(v) for k, v in (worker23.get("counts") or {}).items()},
+                "added": sorted(added),
+                "changed": [],
+            },
+            "summaryFileCount": len(f23_files),
+            "summaryTotalBytes": int(f23.get("totalBytes", 0)),
+            # Only the 5 fast23 plan files belong here: main.js is already in
+            # finalOverlayFiles and the 31 worker facets are in prewarm.cacheEntries.
+            "files": [f23_map[k] for k in sorted(f23_map)],
+        }
+    elif main_final_bytes and check_fast23_patch(main_final_bytes):
+        die("final main.js contains fast23 patches but applyOpt23.applied is false")
 
     # --- extra plugins (roam.environment etc): files and source tree hash ---
     extra_plugins = collect_extra_plugins(args.extra_plugins_json, staging)
@@ -586,6 +864,7 @@ def cmd_record(args):
         "prewarm": prewarm,
         "hotApply": hot,
         "applyOpt": apply_opt,
+        "applyOpt23": apply_opt23,
         "restoredBaseFiles": restored_base_files,
         "extraPlugins": extra_plugins,
     }
@@ -642,16 +921,16 @@ def validate_apply_opt(m, final_map, require_prewarm):
     """Validate manifest.applyOpt; returns (applyOpt metadata, {path: file entry} for base cache + facet-opt)."""
     ao = m.get("applyOpt")
     pv = str(m.get("payloadVersion", ""))
-    require_apply = bool(require_prewarm and pv.startswith("roam-pocket-0.2.2-"))
+    require_apply = bool(require_prewarm and (pv.startswith("roam-pocket-0.2.2-") or pv.startswith("roam-pocket-0.2.3-")))
     if ao is None:
         if require_apply:
-            die("manifest is missing the 0.2.2 applyOpt ledger (prebuilt base cache + facet-opt)")
+            die("manifest is missing the 0.2.2+ applyOpt ledger (prebuilt base cache + facet-opt)")
         return None, {}
     if not isinstance(ao, dict):
         die("manifest applyOpt is not an object")
     if ao.get("applied") is not True:
         if require_apply:
-            die("applyOpt.applied is false (0.2.2 requires base cache + facet-opt)")
+            die("applyOpt.applied is false (0.2.2+ requires base cache + facet-opt)")
         return ao, {}
     if len(str(ao.get("scriptSha256", ""))) != 64:
         die("applyOpt scriptSha256 missing")
@@ -662,8 +941,15 @@ def validate_apply_opt(m, final_map, require_prewarm):
         die("applyOpt patchMarkers mismatch")
     if ao.get("markersSeen") is not True:
         die("applyOpt markersSeen is not true")
-    if ao.get("mainJsFinalSha256") != main_final_sha_of(final_map):
-        die("applyOpt mainJsFinalSha256 mismatch")
+    expected_ao_final = main_final_sha_of(final_map)
+    a23m = m.get("applyOpt23")
+    if isinstance(a23m, dict) and a23m.get("applied") is True:
+        expected_ao_final = str(a23m.get("mainJsSourceSha256") or a23m.get("mainJsBeforeSha256") or "")
+        if len(expected_ao_final) != 64:
+            die("applyOpt23 mainJsSourceSha256 missing")
+    if ao.get("mainJsFinalSha256") != expected_ao_final:
+        die("applyOpt mainJsFinalSha256 mismatch (expected boot-022 output%s)" % (
+            " = applyOpt23 source" if expected_ao_final != main_final_sha_of(final_map) else ""))
     base = ao.get("base")
     if not isinstance(base, dict):
         die("applyOpt base is not an object")
@@ -718,6 +1004,108 @@ def validate_apply_opt(m, final_map, require_prewarm):
     return ao, afmap
 
 
+def validate_apply_opt23(m, final_map, require_prewarm, cache_map, apply_files):
+    """Validate manifest.applyOpt23 (boot-023 fast23); returns (spec, {path: file entry}) excluding main.js."""
+    a23 = m.get("applyOpt23")
+    pv = str(m.get("payloadVersion", ""))
+    require_23 = bool(require_prewarm and pv.startswith("roam-pocket-0.2.3-"))
+    if a23 is None:
+        if require_23:
+            die("manifest is missing the 0.2.3 applyOpt23 ledger (boot-023 fast23)")
+        return None, {}
+    if not isinstance(a23, dict):
+        die("manifest applyOpt23 is not an object")
+    if a23.get("applied") is not True:
+        if require_23:
+            die("applyOpt23.applied is false (0.2.3 requires boot-023 fast23)")
+        return a23, {}
+    if len(str(a23.get("scriptSha256", ""))) != 64:
+        die("applyOpt23 scriptSha256 missing")
+    if a23.get("patchMarkers") != {"fast23": FAST23_MARK} or a23.get("markersSeen") is not True:
+        die("applyOpt23 patchMarkers/markersSeen mismatch")
+    if a23.get("mainJsFinalSha256") != main_final_sha_of(final_map):
+        die("applyOpt23 mainJsFinalSha256 mismatch")
+    base = a23.get("base")
+    if not isinstance(base, dict):
+        die("applyOpt23 base is not an object")
+    if base.get("manifest") != FAST23_MANIFEST or base.get("pack") != FAST23_PACK:
+        die("applyOpt23 base manifest/pack path mismatch")
+    if len(str(base.get("manifestSha256", ""))) != 64 or len(str(base.get("packSha256", ""))) != 64:
+        die("applyOpt23 base manifest/pack sha missing")
+    if not isinstance(base.get("outputs"), int) or base.get("outputs") <= 0:
+        die("applyOpt23 base.outputs missing/zero: %r" % base.get("outputs"))
+    for k in ("outputs", "inputs", "dirs", "tools", "packageJsons", "packBytes"):
+        if not isinstance(base.get(k), int) or base.get(k) <= 0:
+            die("applyOpt23 base.%s missing/zero" % k)
+    if not str(base.get("baseHash", "")):
+        die("applyOpt23 base.baseHash missing")
+    worker = a23.get("worker")
+    if not isinstance(worker, dict):
+        die("applyOpt23 worker is not an object")
+    if worker.get("skipped") is not False:
+        die("applyOpt23 worker.skipped must be false for 0.2.3")
+    expected = worker.get("expectedWorkers")
+    added = worker.get("added")
+    if not isinstance(expected, int) or expected <= 0:
+        die("applyOpt23 worker.expectedWorkers missing")
+    if not isinstance(added, list) or len(added) != expected:
+        die("applyOpt23 worker.added count != expectedWorkers")
+    if (worker.get("counts") or {}).get("worker") != expected:
+        die("applyOpt23 worker.counts.worker mismatch")
+    if worker.get("changed"):
+        die("applyOpt23 worker.changed must be empty")
+    added_paths = set()
+    for rel in added:
+        rel = str(rel)
+        if (not rel or rel.startswith("/") or ".." in rel.split("/")
+                or len(rel) != 134 or rel[64] != "/" or not rel.endswith(".json")
+                or any(c not in "0123456789abcdef" for c in rel[:64] + rel[65:129])):
+            die("applyOpt23 worker.added bad facet path: %r" % (rel,))
+        full_rel = CACHE_DIR + "/" + rel
+        if full_rel not in (cache_map or {}):
+            die("applyOpt23 worker facet missing from prewarm cache entries: " + full_rel)
+        added_paths.add(full_rel)
+    if len(added_paths) != len(added):
+        die("applyOpt23 worker.added duplicates")
+    files = a23.get("files")
+    if not isinstance(files, list) or len(files) != 5:
+        die("applyOpt23 files must be exactly the 5 fast23 plan files (main.js in overlay, worker facets in prewarm cache): %r" % (
+            len(files) if isinstance(files, list) else files,))
+    if sum(int(f.get("bytes", -1)) for f in files) > FAST23_MAX_BYTES:
+        die("applyOpt23 files exceed byte cap")
+    allowed_mods = {FAST23_STATE, FAST23_LOADER, FAST23_MANIFEST, FAST23_PACK, FAST23_FACET_MODULE}
+    afmap = {}
+    for f in files:
+        if not isinstance(f, dict):
+            die("bad applyOpt23 file entry")
+        p = str(f.get("path", ""))
+        h = str(f.get("sha256", ""))
+        b = f.get("bytes")
+        if (not p or p.startswith("/") or ".." in p.split("/") or len(h) != 64
+                or not isinstance(b, int) or b < 0):
+            die("bad applyOpt23 file entry: %r" % (p,))
+        if p not in allowed_mods:
+            die("applyOpt23 file outside the 5 plan files: " + p)
+        if p in afmap or p in final_map or p in (cache_map or {}) or p in (apply_files or {}):
+            die("duplicate/overlapping applyOpt23 file path: " + p)
+        afmap[p] = {"path": p, "bytes": b, "sha256": h}
+    for req in allowed_mods:
+        if req not in afmap:
+            die("applyOpt23 files missing required path: " + req)
+    if afmap[FAST23_MANIFEST]["sha256"] != base.get("manifestSha256"):
+        die("applyOpt23 manifestSha256 does not match files entry")
+    if (afmap[FAST23_PACK]["sha256"] != base.get("packSha256")
+            or afmap[FAST23_PACK]["bytes"] != base.get("packBytes")):
+        die("applyOpt23 pack sha/bytes does not match files entry")
+    src23 = str(a23.get("mainJsSourceSha256") or a23.get("mainJsBeforeSha256") or "")
+    if len(src23) != 64:
+        die("applyOpt23 mainJsSourceSha256 missing")
+    ao = m.get("applyOpt")
+    if isinstance(ao, dict) and ao.get("applied") is True and ao.get("mainJsFinalSha256") != src23:
+        die("applyOpt23 mainJsSourceSha256 != applyOpt mainJsFinalSha256")
+    return a23, afmap
+
+
 def validate_manifest_structure(m, require_prewarm):
     """Returns expected final-file, cache-entry, hot-apply and extra-plugin maps; raises on invalid manifest."""
     if not isinstance(m, dict):
@@ -726,7 +1114,7 @@ def validate_manifest_structure(m, require_prewarm):
     if not ledger_present:
         if require_prewarm:
             die("manifest is missing 0.2.1 overlaySource/finalOverlayFiles/prewarm ledger")
-        return None, None, None, None, None, None, None, None, None
+        return None, None, None, None, None, None, None, None, None, None, None
     for k in ("overlaySource", "finalOverlayFiles", "prewarm"):
         if k not in m:
             die("manifest ledger incomplete: missing " + k)
@@ -763,7 +1151,7 @@ def validate_manifest_structure(m, require_prewarm):
     if not pw.get("applied"):
         if require_prewarm:
             die("prewarm is not applied")
-        return seen_src, final_map, pw, m.get("hotApply"), validate_extra_plugins(m.get("extraPlugins", []), False), m.get("piUpdate"), None, {}, {}
+        return seen_src, final_map, pw, m.get("hotApply"), validate_extra_plugins(m.get("extraPlugins", []), False), m.get("piUpdate"), None, {}, None, {}, {}
     if not pw.get("patchMarkerSeen"):
         die("prewarm marker not seen in final main.js")
     if len(str(pw.get("scriptSha256", ""))) != 64:
@@ -792,6 +1180,12 @@ def validate_manifest_structure(m, require_prewarm):
         die("cacheTreeSha256 mismatch")
 
     # --- hot-apply validation ---
+    # boot-023 adds its worker facets to the staged facets dir after hot-apply ran;
+    # prewarm.cacheEntries records the final set (80 prewarm + 31 fast23 worker).
+    _a23 = m.get("applyOpt23")
+    _fast_added = 0
+    if isinstance(_a23, dict) and _a23.get("applied") is True:
+        _fast_added = len((_a23.get("worker") or {}).get("added") or [])
     hot = m.get("hotApply")
     if hot is None:
         if require_prewarm:
@@ -813,8 +1207,9 @@ def validate_manifest_structure(m, require_prewarm):
                 die("hotApply prewarmCompatible is not true")
             if hot.get("prewarmMarkerSeen") is not True:
                 die("hotApply did not run after prewarm / prewarm marker missing")
-            if hot.get("prewarmCacheFilesAtRun") != len(cache_map):
-                die("hotApply prewarmCacheFilesAtRun does not match cache entries")
+            if hot.get("prewarmCacheFilesAtRun") != len(cache_map) - _fast_added:
+                die("hotApply prewarmCacheFilesAtRun (%r) does not match prewarm cache entries (%d - %d fast23 worker)" % (
+                    hot.get("prewarmCacheFilesAtRun"), len(cache_map), _fast_added))
     elif require_prewarm:
         die("hotApply.applied is false (0.2.1 requires the built-in plugin hot-apply patches)")
 
@@ -861,19 +1256,21 @@ def validate_manifest_structure(m, require_prewarm):
     elif require_prewarm:
         die("manifest is missing the piUpdate component-update plan")
     apply_spec, apply_files = validate_apply_opt(m, final_map, require_prewarm)
+    apply23_spec, apply23_files = validate_apply_opt23(m, final_map, require_prewarm, cache_map, apply_files)
     # --- restored base files (prior overlay overrides reverted to base original) ---
     restored_map = {}
     rlist = m.get("restoredBaseFiles")
     pv = str(m.get("payloadVersion", ""))
     if rlist is None:
-        if require_prewarm and pv.startswith("roam-pocket-0.2.2-"):
-            die("manifest is missing the 0.2.2 restoredBaseFiles ledger")
+        if require_prewarm and (pv.startswith("roam-pocket-0.2.2-") or pv.startswith("roam-pocket-0.2.3-")):
+            die("manifest is missing the 0.2.2+ restoredBaseFiles ledger")
     else:
         if not isinstance(rlist, list) or len(rlist) > 2000:
             die("restoredBaseFiles is not a list or exceeds cap")
         occupied = set(final_map)
         occupied.update(cache_map)
         occupied.update(apply_files or {})
+        occupied.update(apply23_files or {})
         for name, spec in (extras_spec or {}).items():
             for rel in spec["files"]:
                 occupied.add(EXTRA_PLUGIN_ROOT + "/" + name + "/" + rel)
@@ -892,7 +1289,7 @@ def validate_manifest_structure(m, require_prewarm):
             if p in occupied:
                 die("restoredBaseFiles overlaps another ledger set: " + p)
             restored_map[p] = {"path": p, "bytes": b, "sha256": h}
-    return seen_src, final_map, pw, hot, extras_spec, pi_update, apply_spec, apply_files, restored_map
+    return seen_src, final_map, pw, hot, extras_spec, pi_update, apply_spec, apply_files, apply23_spec, apply23_files, restored_map
 
 
 def main_final_sha_of(final_map):
@@ -904,7 +1301,7 @@ def main_final_sha_of(final_map):
 def verify_stream(gz_stream, manifest, require_prewarm, archive_sha="", label="payload"):
     if archive_sha and manifest.get("archiveSha256") != archive_sha:
         die("manifest archiveSha256 does not match archive")
-    _, final_map, pw, hot, extras_spec, pi_update, apply_spec, apply_files, restored_map = validate_manifest_structure(manifest, require_prewarm)
+    _, final_map, pw, hot, extras_spec, pi_update, apply_spec, apply_files, apply23_spec, apply23_files, restored_map = validate_manifest_structure(manifest, require_prewarm)
     if final_map is None:
         print("payload-ledger: legacy manifest without overlay/prewarm ledger (skipped)")
         return
@@ -926,10 +1323,13 @@ def verify_stream(gz_stream, manifest, require_prewarm, archive_sha="", label="p
     # and the plan must not invent files outside the owned sets.
     need_apply = dict(apply_files or {})
     apply_on = bool(apply_spec and apply_spec.get("applied"))
+    need_apply23 = dict(apply23_files or {})
+    apply23_on = bool(apply23_spec and apply23_spec.get("applied"))
     need_restored = dict(restored_map or {})
     expected_plan = dict(final_map)
     expected_plan.update(need_cache)
     expected_plan.update(need_apply)
+    expected_plan.update(need_apply23)
     expected_plan.update(need_restored)
     expected_plan.update({p: {"path": p, "bytes": f["bytes"], "sha256": f["sha256"]}
                           for p, (_n, _r, f) in need_extra.items()})
@@ -950,11 +1350,13 @@ def verify_stream(gz_stream, manifest, require_prewarm, archive_sha="", label="p
     got_extra = {name: {} for name in (extras_spec or {})}
     got_pi = {}
     got_apply = {}
+    got_apply23 = {}
     got_restored = {}
     extra_bytes = {}
     main_bytes = None
     meta_bytes = None
     base_manifest_bytes = None
+    fast23_manifest_bytes = None
     saw_non_pi = False
     with tarfile.open(fileobj=gz_stream, mode="r|") as tf:
         for member in tf:
@@ -970,6 +1372,7 @@ def verify_stream(gz_stream, manifest, require_prewarm, archive_sha="", label="p
                 elif name != META_JSON:
                     saw_non_pi = True
             if (name in need_final or name in need_cache or name in need_apply
+                    or name in need_apply23
                     or name in need_restored or name in need_extra or name in need_pi
                     or name == META_JSON):
                 fp = tf.extractfile(member)
@@ -978,6 +1381,7 @@ def verify_stream(gz_stream, manifest, require_prewarm, archive_sha="", label="p
                 h = hashlib.sha256()
                 size = 0
                 keep = bytearray() if (name == MAIN_JS or name == BASE_MANIFEST
+                                       or name == FAST23_MANIFEST
                                        or name in need_extra or name in need_pi
                                        or name == META_JSON) else None
                 while True:
@@ -1011,6 +1415,14 @@ def verify_stream(gz_stream, manifest, require_prewarm, archive_sha="", label="p
                     got_apply[name] = digest
                     if name == BASE_MANIFEST:
                         base_manifest_bytes = bytes(keep)
+                if name in need_apply23:
+                    if digest != need_apply23[name]["sha256"]:
+                        die("applyOpt23 file hash mismatch in %s: %s" % (label, name))
+                    if size != need_apply23[name]["bytes"]:
+                        die("applyOpt23 file size mismatch in %s: %s" % (label, name))
+                    got_apply23[name] = digest
+                    if name == FAST23_MANIFEST:
+                        fast23_manifest_bytes = bytes(keep)
                 if name in need_restored:
                     if digest != need_restored[name]["sha256"]:
                         die("restoredBaseFiles hash mismatch in %s: %s" % (label, name))
@@ -1042,6 +1454,7 @@ def verify_stream(gz_stream, manifest, require_prewarm, archive_sha="", label="p
     missing_final = sorted(set(need_final) - set(got_final))
     missing_cache = sorted(set(need_cache) - set(got_cache))
     missing_apply = sorted(set(need_apply) - set(got_apply))
+    missing_apply23 = sorted(set(need_apply23) - set(got_apply23))
     missing_restored = sorted(set(need_restored) - set(got_restored))
     missing_extra = sorted(set(need_extra) - set(got_final) - set(got_cache) - set(get_extra_names(need_extra, got_extra)))
     if missing_final:
@@ -1050,6 +1463,8 @@ def verify_stream(gz_stream, manifest, require_prewarm, archive_sha="", label="p
         die("missing cache files in %s: %s" % (label, ", ".join(missing_cache[:6])))
     if missing_apply:
         die("missing applyOpt cache files in %s: %s" % (label, ", ".join(missing_apply[:6])))
+    if missing_apply23:
+        die("missing applyOpt23 files in %s: %s" % (label, ", ".join(missing_apply23[:6])))
     if missing_restored:
         die("missing restoredBaseFiles in %s: %s" % (label, ", ".join(missing_restored[:6])))
     if missing_extra:
@@ -1080,6 +1495,11 @@ def verify_stream(gz_stream, manifest, require_prewarm, archive_sha="", label="p
     if apply_on:
         if not check_apply_opt_patch(main_bytes):
             die("applyOpt base-cache/facet-opt/loopback markers incomplete in final main.js inside %s: %r" % (label, patch_info))
+    if apply23_on:
+        if not check_fast23_patch(main_bytes):
+            die("applyOpt23 fast23 markers/hooks incomplete in final main.js inside %s: %r" % (label, patch_info))
+    elif main_bytes is not None and patch_info.get("fast23MarkerCount", 0) > 0:
+        die("final main.js contains fast23 marker but applyOpt23.applied is false in %s" % label)
 
     # --- applyOpt base cache manifest cross-validation ---
     base_meta_chk = {}
@@ -1156,6 +1576,32 @@ def verify_stream(gz_stream, manifest, require_prewarm, archive_sha="", label="p
         base_meta_chk = {"outputs": len(outputs), "bytes": out_total,
                          "baseHash": abase.get("baseHash"), "manifestSha256": abase.get("manifestSha256")}
 
+    # --- applyOpt23 fast23 manifest cross-validation ---
+    fast23_chk = {}
+    if apply23_on:
+        if fast23_manifest_bytes is None:
+            die("missing %s in %s" % (FAST23_MANIFEST, label))
+        as23 = apply23_spec or {}
+        ab23 = as23.get("base") or {}
+        if sha_bytes(fast23_manifest_bytes) != ab23.get("manifestSha256"):
+            die("fast23 manifest hash mismatch in %s" % label)
+        try:
+            fm23 = json.loads(fast23_manifest_bytes.decode("utf-8"))
+        except Exception as e:
+            die("unreadable fast23 manifest in %s: %s" % (label, e))
+        validate_fast23_manifest_obj(fm23, ab23, label)
+        if apply_on and base_manifest_bytes is not None:
+            try:
+                bm0 = json.loads(base_manifest_bytes.decode("utf-8"))
+                if fm23.get("meta") != bm0.get("meta") or fm23.get("base") != bm0.get("base"):
+                    die("fast23 manifest meta/base diverges from boot-022 base manifest in %s" % label)
+                if len(fm23.get("outputs") or []) != len(bm0.get("outputs") or []):
+                    die("fast23 manifest outputs count diverges from boot-022 base manifest in %s" % label)
+            except ValueError:
+                die("bad base manifest JSON in %s" % label)
+        fast23_chk = {"outputs": len(fm23.get("outputs") or []), "packBytes": ab23.get("packBytes", 0),
+                      "worker": len(((as23.get("worker") or {}).get("added") or []))}
+
     # --- extra plugin trees + environment new source ---
     for plugin_name, spec in (extras_spec or {}).items():
         entries = [{"path": rel, "sha256": h, "bytes": spec["files"][rel]["bytes"]}
@@ -1171,9 +1617,9 @@ def verify_stream(gz_stream, manifest, require_prewarm, archive_sha="", label="p
                     texts[rel] = extra_bytes[key]
             check_env_new_source_text(texts, "%s %s" % (label, plugin_name))
 
-    print("payload-ledger: PASS %s finalFiles=%d cacheFiles=%d applyFiles=%d restoredFiles=%d prewarm=%s hotApply=%s applyOpt=%s extras=%d" % (
-        label, len(got_final), len(got_cache), len(got_apply), len(got_restored),
-        bool(pw and pw.get("applied")), hot_on, apply_on, len(extras_spec or {})))
+    print("payload-ledger: PASS %s finalFiles=%d cacheFiles=%d applyFiles=%d apply23Files=%d restoredFiles=%d prewarm=%s hotApply=%s applyOpt=%s applyOpt23=%s extras=%d" % (
+        label, len(got_final), len(got_cache), len(got_apply), len(got_apply23), len(got_restored),
+        bool(pw and pw.get("applied")), hot_on, apply_on, apply23_on, len(extras_spec or {})))
     print("payload-ledger: main.js verified in %s prewarmMarker=%d prewarmHook=%s hotApplyMarker=%d hotCliMarker=%d hotFunction=%d hotApplyFragment=%s hotVerifyFragment=%s hotCliFragment=%s applyBaseMarker=%d applyFacetOptMarker=%d applyIdentityMarker=%d" % (
         label, patch_info.get("prewarmMarkerCount", 0), bool(patch_info.get("prewarmHookFragment")),
         patch_info.get("hotMarkerCount", 0), patch_info.get("hotCliMarkerCount", 0),
@@ -1187,6 +1633,9 @@ def verify_stream(gz_stream, manifest, require_prewarm, archive_sha="", label="p
             base_meta_chk.get("baseHash", ""), base_meta_chk.get("manifestSha256", ""),
             ((apply_spec or {}).get("facetOpt") or {}).get("sha256", ""),
             ((apply_spec or {}).get("base") or {}).get("validatedAgainst", "")))
+    if apply23_on:
+        print("payload-ledger: applyOpt23 fast23 verified in %s outputs=%d packBytes=%d workerFacets=%d" % (
+            label, fast23_chk.get("outputs", 0), fast23_chk.get("packBytes", 0), fast23_chk.get("worker", 0)))
     if pi_plan:
         print("payload-ledger: piUpdate prefix verified in %s files=%d bytes=%d meta=%s" % (
             label, len(pi_plan), sum(int(f.get("bytes", 0)) for f in pi_plan.values()),
@@ -1207,7 +1656,7 @@ def get_extra_names(need_extra, got_extra):
 
 def auto_require(manifest, flag):
     pv = str(manifest.get("payloadVersion", ""))
-    return bool(flag or pv.startswith("roam-pocket-0.2.1-") or pv.startswith("roam-pocket-0.2.2-"))
+    return bool(flag or pv.startswith("roam-pocket-0.2.1-") or pv.startswith("roam-pocket-0.2.2-") or pv.startswith("roam-pocket-0.2.3-"))
 
 
 def cmd_verify(args):
@@ -1308,6 +1757,9 @@ def main():
     r.add_argument("--apply-opt-script", default="")
     r.add_argument("--apply-opt-result", default="")
     r.add_argument("--apply-opt-applied", choices=["0", "1"], default="0")
+    r.add_argument("--apply-opt23-script", default="")
+    r.add_argument("--apply-opt23-result", default="")
+    r.add_argument("--apply-opt23-applied", choices=["0", "1"], default="0")
     r.add_argument("--restored-base-files", default="")
     r.add_argument("--extra-plugins-json", default="")
     r.add_argument("--out", required=True)

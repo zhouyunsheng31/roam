@@ -3,7 +3,7 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-APK="${1:-$ROOT/dist/Roam-0.2.2.apk}"
+APK="${1:-$ROOT/dist/Roam-0.2.3.apk}"
 EXPECTED_CERT_SHA="${ROAM_EXPECT_CERT_SHA:-}"
 PROOT_PIN="$ROOT/vendor/proot-operit2-v2.0.0-rc.3-arm64"
 LOADER_PIN="$ROOT/vendor/proot-loader-operit2-v2.0.0-rc.3-arm64"
@@ -38,7 +38,7 @@ EXPECTED_VERSION="${ROAM_VERSION_NAME:-}"
 if [ -z "$EXPECTED_VERSION" ]; then
   EXPECTED_VERSION="$(basename "$APK" | sed -n 's/^Roam-\(.*\)\.apk$/\1/p')"
 fi
-[ -n "$EXPECTED_VERSION" ] || EXPECTED_VERSION="0.2.2"
+[ -n "$EXPECTED_VERSION" ] || EXPECTED_VERSION="0.2.3"
 
 # 1. signature + alignment
 if "$APKSIGNER" verify --verbose --print-certs "$APK" > $TMP/roam-pocket-sign.txt 2>&1; then
@@ -76,6 +76,7 @@ if [ -z "$EXPECTED_CODE" ]; then
   case "$EXPECTED_VERSION" in
     0.2.1) EXPECTED_CODE=4 ;;
     0.2.2) EXPECTED_CODE=5 ;;
+    0.2.3) EXPECTED_CODE=6 ;;
     0.2.0) EXPECTED_CODE=3 ;;
   esac
 fi
@@ -111,9 +112,44 @@ if grep -qE 'LauncherBlue' $TMP/roam-pocket-manifest.txt; then ok "LauncherBlue 
 
 # 4. APK entries
 unzip -l "$APK" > $TMP/roam-pocket-entries.txt
-for entry in classes.dex lib/arm64-v8a/libproot.so assets/payload/roam-linux-arm64.tar.gz assets/payload/manifest.json; do
+for entry in classes.dex lib/arm64-v8a/libproot.so assets/payload/roam-linux-arm64.tar.gz assets/payload/manifest.json assets/instant/index.html assets/instant/manifest.json assets/build-meta.json; do
   if grep -q " $entry\$" $TMP/roam-pocket-entries.txt; then ok "entry $entry"; else bad "missing entry $entry"; fi
 done
+# bundled instant desktop integrity (same launcher-ui source, single-file build)
+if unzip -p "$APK" assets/instant/index.html > $TMP/roam-pocket-instant.html 2>/dev/null \
+   && unzip -p "$APK" assets/instant/manifest.json > $TMP/roam-pocket-instant.json 2>/dev/null; then
+  INSTANT_SHA="$(sha256sum $TMP/roam-pocket-instant.html | awk '{print $1}')"
+  INSTANT_BYTES="$(stat -c %s $TMP/roam-pocket-instant.html)"
+  if python3 - "$TMP/roam-pocket-instant.json" "$INSTANT_SHA" "$INSTANT_BYTES" $TMP/roam-pocket-instant.html <<'PYI'
+import json, sys
+m = json.load(open(sys.argv[1], encoding="utf-8"))
+sha, size, html_path = sys.argv[2], int(sys.argv[3]), sys.argv[4]
+if m.get("entry") != "index.html": raise SystemExit("manifest entry != index.html")
+if m.get("sha256") != sha: raise SystemExit("manifest sha256 mismatch (%s vs %s)" % (m.get("sha256"), sha))
+if m.get("bytes") != size: raise SystemExit("manifest bytes mismatch")
+if (m.get("offline") or {}).get("noExternalRequests") is not True:
+    raise SystemExit("offline.noExternalRequests must be true")
+text = open(html_path, encoding="utf-8").read()
+if "<!--ROAM_INSTANT_BOOT_SLOT-->" not in text: raise SystemExit("missing boot slot placeholder")
+if "__ROAM_INSTANT_BOOT__" not in text: raise SystemExit("missing boot payload reader")
+if "__RoamInstantNative" not in text: raise SystemExit("missing instant bridge name")
+if "data-roam-instant-handoff" not in text: raise SystemExit("missing handoff panel hook")
+if not m.get("launcherUiTreeSha"): raise SystemExit("missing launcherUiTreeSha")
+print("ok launcherUiTreeSha=%s" % m.get("launcherUiTreeSha"))
+PYI
+  then
+    ok "instant desktop bundle matches its manifest (sha=$INSTANT_SHA bytes=$INSTANT_BYTES, launcher-ui source locked, boot slot + bridge + handoff hooks)"
+  else
+    bad "instant desktop bundle manifest/content check failed"
+  fi
+  CHANNEL="$(unzip -p "$APK" assets/build-meta.json 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin).get("channel",""))' 2>/dev/null || true)"
+  case "$CHANNEL" in
+    internal|public) ok "build-meta channel=$CHANNEL" ;;
+    *) bad "invalid/missing build-meta channel: $CHANNEL" ;;
+  esac
+else
+  bad "cannot read assets/instant/* from APK"
+fi
 if grep -qE ' lib/(x86|x86_64|armeabi)' $TMP/roam-pocket-entries.txt; then bad "foreign ABI libs present"; else ok "only arm64 native library"; fi
 if grep -qE '\.(p12|pass|jks)$' $TMP/roam-pocket-entries.txt; then bad "signing material inside APK"; else ok "no signing material inside APK"; fi
 
@@ -135,10 +171,39 @@ print(f"archiveBytes={m['archiveBytes']} uncompressedTarBytes={m['uncompressedTa
 print("extraPlugins=" + ", ".join(f"{p['name']}@{p['version']}" for p in m.get('extraPlugins', [])))
 PY
   cat $TMP/roam-pocket-payload-info.txt | sed 's/^/INFO  /'
+  if [ "$EXPECTED_VERSION" = "0.2.3" ]; then
+    if MANIFEST_JSON="$TMP/roam-pocket-manifest.json" python3 - <<'PY23'
+import json, os, sys
+m = json.load(open(os.environ["MANIFEST_JSON"], encoding="utf-8"))
+a = m.get("applyOpt23")
+if not isinstance(a, dict) or a.get("applied") is not True or a.get("markersSeen") is not True:
+    raise SystemExit("applyOpt23 (boot-023 fast23) missing/not applied")
+if (a.get("patchMarkers") or {}).get("fast23") != "/* pi-roam-fast23-v1 */":
+    raise SystemExit("applyOpt23 fast23 patch marker mismatch")
+b = a.get("base") or {}
+if not isinstance(b.get("packBytes"), int) or b.get("packBytes") <= 0 or not isinstance(b.get("outputs"), int) or b.get("outputs") <= 0:
+    raise SystemExit("applyOpt23 base pack metadata missing")
+w = a.get("worker") or {}
+added = w.get("added") or []
+if w.get("skipped") is not False or not added or len(added) != w.get("expectedWorkers"):
+    raise SystemExit("applyOpt23 worker facets missing/skipped")
+files = a.get("files") or []
+if len(files) != 5 or "opt/pi-roam-cache/fast23/base.pack" not in [f.get("path") for f in files]:
+    raise SystemExit("applyOpt23 plan files must be exactly the 5 fast23 files")
+if "opt/pi-roam/dist/main.js" in [f.get("path") for f in files]:
+    raise SystemExit("applyOpt23 files must not duplicate main.js")
+print("applyOpt23=applied planFiles=5 workerAdded=%d packBytes=%d outputs=%d" % (len(added), b.get("packBytes"), b.get("outputs")))
+PY23
+    then
+      ok "0.2.3 payload manifest carries boot-023 applyOpt23 (planFiles=5 + worker facets + pack metadata, no main.js duplicate)"
+    else
+      bad "0.2.3 payload manifest applyOpt23 check failed"
+    fi
+  fi
   # 0.2.2 payloads must carry prewarm + hot-apply + base-cache ledger (applyOpt)
   # and the overlay-source/final-file hash ledger; stream-verify against the APK tar.
   LEDGER_REQUIRED=0
-  if [ "$EXPECTED_VERSION" = "0.2.2" ] || [ "$EXPECTED_VERSION" = "0.2.1" ]; then LEDGER_REQUIRED=1; fi
+  if [ "$EXPECTED_VERSION" = "0.2.3" ] || [ "$EXPECTED_VERSION" = "0.2.2" ] || [ "$EXPECTED_VERSION" = "0.2.1" ]; then LEDGER_REQUIRED=1; fi
   if [ "$LEDGER_REQUIRED" = "1" ]; then
     if python3 "$ROOT/tools/payload_ledger.py" verify-apk "$APK" --require-prewarm; then
       ok "$EXPECTED_VERSION payload ledger + prewarm + applyOpt base cache + final file hashes verified"
@@ -258,10 +323,23 @@ strings $TMP/roam-pocket-classes.dex > $TMP/roam-pocket-dex-strings.txt
 for cls in 'Lapp/roam/pocket/MainActivity;' 'Lapp/roam/pocket/PocketRuntime;' 'Lapp/roam/pocket/RuntimeDiagnostics;' 'Lapp/roam/pocket/StartupTrace;' 'Lapp/roam/pocket/DiagnosticReport;' 'Lapp/roam/pocket/FileChooserPolicy;' 'Lapp/roam/pocket/RoamLiquidProgressView;' 'Lapp/roam/pocket/ProcessProbe;' 'Lapp/roam/pocket/TarExtractor;' 'Lapp/roam/pocket/BuiltinPluginBackup;' 'Lapp/roam/pocket/PiComponentUpgrade;' 'Landroidx/webkit/WebViewCompat;'; do
   if grep -qF "$cls" $TMP/roam-pocket-dex-strings.txt; then ok "dex has $cls"; else bad "dex missing $cls"; fi
 done
-if [ "$EXPECTED_VERSION" = "0.2.2" ]; then
+if [ "$EXPECTED_VERSION" = "0.2.2" ] || [ "$EXPECTED_VERSION" = "0.2.3" ]; then
   for cls in 'Lapp/roam/pocket/HardlinkProbe;' 'Lapp/roam/pocket/Link2SymlinkPolicy;'; do
-    if grep -qF "$cls" $TMP/roam-pocket-dex-strings.txt; then ok "dex has $cls (0.2.2)"; else bad "dex missing $cls (0.2.2)"; fi
+    if grep -qF "$cls" $TMP/roam-pocket-dex-strings.txt; then ok "dex has $cls (0.2.2+)"; else bad "dex missing $cls (0.2.2+)"; fi
   done
+fi
+if [ "$EXPECTED_VERSION" = "0.2.3" ]; then
+  for cls in 'Lapp/roam/pocket/MiniJson;' 'Lapp/roam/pocket/InstantFingerprint;' 'Lapp/roam/pocket/InstantStateStore;' 'Lapp/roam/pocket/InstantHandoff;' 'Lapp/roam/pocket/InstantPage;' 'Lapp/roam/pocket/InstantScripts;' 'Lapp/roam/pocket/MetricsPromptPosition;' 'Lapp/roam/pocket/PiDbSeedReader;' 'Lapp/roam/pocket/StartupMetricsClient;' 'Landroidx/webkit/JavaScriptReplyProxy;'; do
+    if grep -qF "$cls" $TMP/roam-pocket-dex-strings.txt; then ok "dex has $cls (0.2.3)"; else bad "dex missing $cls (0.2.3)"; fi
+  done
+  for marker in 'https://instant.roam.local' 'RoamInstantNative' 'roam-instant-boot' 'wallpaper.dataurl' 'omitWallpaper' 'promptYield' 'instant-pending.json' 'instant-desktop.json' 'saveChunk' 'data-roam-state-hash' 'data-roam-coding-send-ready' 'getStartupMetricsSettings' 'setStartupMetricsConsent'; do
+    if grep -qF "$marker" $TMP/roam-pocket-dex-strings.txt; then ok "dex carries instant/metrics marker: $marker"; else bad "dex missing instant/metrics marker: $marker"; fi
+  done
+  if grep -qE 'https://154\.219\.117\.27:18796/v1/startup-metrics' $TMP/roam-pocket-dex-strings.txt; then
+    ok "dex carries startup-metrics endpoint constant (no request before consent)"
+  else
+    info "startup-metrics endpoint constant not in dex (metrics upload not enabled)"
+  fi
 fi
 for marker in 'roam-backups/pi-roam-plugins' 'PLUGIN_BACKUP_FAILED' 'roam-backups/pi-components' 'PI_BASE_INCOMPATIBLE'; do
   if grep -qF "$marker" $TMP/roam-pocket-dex-strings.txt; then ok "dex carries upgrade/backup marker: $marker"; else bad "dex missing upgrade/backup marker: $marker"; fi

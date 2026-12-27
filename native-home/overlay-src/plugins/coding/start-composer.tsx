@@ -259,7 +259,11 @@ function StartComposerAt({ place, onStarted }: StartComposerProps) {
 	return (
 		<AttachDrop to={composer}>
 			<TranscriptColumn>
-				<div className={styles.startComposer} data-coding-start-composer={place}>
+				<div
+					className={styles.startComposer}
+					data-coding-start-composer={place}
+					data-roam-start-send-ready={start.kind === "ready" && start.model !== null ? "true" : undefined}
+				>
 					<ModelCommands models={models} onChange={setModel} value={shownModel ?? null} />
 					<MakeDefaultCommand models={models} value={shownModel} workspace={where} />
 					<PhoneStartHero />

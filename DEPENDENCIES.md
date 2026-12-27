@@ -1,10 +1,10 @@
 # 依赖版本、固定输入与校验值
-本文件记录构建 Roam Pocket 0.2.2 所需的主要工具与固定下载输入，便于离线核对与供应链复核。
+本文件记录构建 Roam Pocket 0.2.3 所需的主要工具与固定下载输入，便于离线核对与供应链复核。
 ## 构建主机工具
 | 工具 | 版本要求 / 本树验证版本 | 用途 |
 | --- | --- | --- |
-| Node.js | `>= 26.15.1`（固定下载 guest 版本 `v26.15.1`） | 构建脚本、Pi Roam 运行、host 测试 |
-| npm | 随 Node 26 提供（验证版本 11.21.3） | 首次在 `.cache/` 安装 Pi Roam 依赖 |
+| Node.js | `>= 26.15.1`（固定下载 guest 版本 `v26.15.1`） | 构建脚本、Pi Roam 运行、即时桌面 UI 打包、host 测试 |
+| npm | 随 Node 26 提供（验证版本 11.21.3） | 首次在 `native-home/.cache/` 安装 Pi Roam 依赖 |
 | JDK / javac / keytool / java | JDK 17+（`javac --release 8`） | Android Java 编译与本地测试签名 |
 | Python 3 | 3.10+ | payload 打包、ledger 校验、优化脚本 |
 | bash, curl, unzip, zip, tar (GNU), gzip, openssl, dpkg-deb, readlink, sha256sum | 系统提供 | 打包/验包 |
@@ -15,7 +15,7 @@
 | --- | --- | --- |
 | Pi Roam npm tarball (`@earendil-works/pi-roam`) | `1.12.0`, `https://registry.npmjs.org/@earendil-works/pi-roam/-/pi-roam-1.12.0.tgz` | SHA-256 `eda59f1b29dae416a39db9d6ce753ef80c1636cb8712a05e5c524ce376de2a41`；解压到 `native-home/runtime/` |
 | Pi Roam 上游 LICENSE 文本 | `https://raw.githubusercontent.com/earendil-works/pi/main/LICENSE` | SHA-256 `4780a6e9d4b2213784027092b8f305d49059728495fab1ddb93f3c6fb8b283c7`；写入 payload `/opt/pi-roam/LICENSE` |
-| Pi Roam 运行依赖（npm） | 由 npm 解析安装到 `native-home/.cache/pi-roam-1.12.0-deps`（`--omit=dev --omit=peer`）；也可用 `PI_ROAM_NODE_MODULES` 提供已有依赖 | 直接依赖见下表 |
+| Pi Roam 运行依赖（npm） | 由 npm 解析安装到 `native-home/.cache/pi-roam-1.12.0-deps`（`--omit=dev --omit=peer`）；也可用 `PI_ROAM_NODE_MODULES` 提供已有依赖 | 直接依赖见下表；`instant-start/ui` 构建只读借用其中的 `react` / `react-dom` / `esbuild`，不另下载 |
 | Ubuntu Base rootfs | `24.04.3` (noble) arm64，`https://cdimage.ubuntu.com/ubuntu-base/releases/24.04/release/ubuntu-base-24.04.3-base-arm64.tar.gz` | SHA-256 `7b2dced6dd56ad5e4a813fa25c8de307b655fdabc6ea9213175a92c48dabb048` |
 | Node.js guest runtime | `v26.15.1` linux-arm64，`https://nodejs.org/dist/v26.15.1/node-v26.15.1-linux-arm64.tar.xz` | SHA-256 `47740c479c839dec174bfffccda8207540211c4d33031759fa168472f2fa6420` |
 | libatomic1 | `14-20240412-0ubuntu1` arm64，`http://ports.ubuntu.com/ubuntu-ports/pool/main/g/gcc-14/libatomic1_14-20240412-0ubuntu1_arm64.deb` | SHA-256 `017fa4bd88e8ff1cbaf75a26765b8c1255a5cd91d6ce838273bcb64190f15e37` |
@@ -66,4 +66,23 @@
 | `shiki` | `4.4.3` |
 | `ws` | `8.23.2` |
 
-传递依赖由 npm 按各依赖声明的范围解析；如需与 0.2.2 预发布包完全一致的依赖树，请在发布时记录 `native-home/.cache/pi-roam-1.12.0-deps/package-lock.json` 或直接归档对应 `node_modules`（不入本仓库）。
+传递依赖由 npm 按各依赖声明的范围解析；如需固定依赖树，请在发布时记录 `native-home/.cache/pi-roam-1.12.0-deps/package-lock.json` 或直接归档对应 `node_modules`（不入本仓库）。
+
+## 即时桌面 UI（`instant-start/ui/`）
+
+- 无额外 npm 下载：`scripts/build.mjs` 只读使用上面安装的 Pi Roam `node_modules` 中的 `react@19.3.0`、`react-dom@19.3.0`、`esbuild@0.28.2`。
+- 构建前必须先构建 `native-home/`，或通过 `PI_ROAM_NODE_MODULES` 指向已有依赖目录。
+- `instant-start/ui/source-lock.json` 锁定 `launcher-ui/src` 逐文件 SHA-256 与树哈希；当前树哈希为 `be5d8d3d77ca93a61891c7fa3b771c8007eca8bf75bc1a840a6cb7b3e1b2f5e2`。
+- 输出 `dist/index.html` 与 `dist/manifest.json` 由 `android/build.sh` 校验后打包进 `assets/instant/`；不提交生成产物。
+
+## 启动优化（boot-023 fast23）
+
+- `boot-023/apply_opt23.py` 只依赖 Python 3 标准库与构建期已有的宿主 x86_64 PRoot、Node 26.15.1、Pi Roam 宿主 `node_modules`（与 boot-022 相同输入），无新增下载。
+- 输出新增约 37 文件 / 21 MB 原始（约 4.7 MB gzip：`fast23/base.pack`、manifest、模块、31 个 worker facet 与最终 `main.js`）；运行时状态 `~/.pi/roam/cache/fast23-state.json` 属用户数据，不在 payload 内。
+- 宿主 x86_64 PRoot 默认从上游固定 URL 下载并校验 SHA-256 `db185300…f491ec0`；如复用已校验的本机构建缓存，可设置 `ROAM_PROOT_X86` 与 `ROAM_PROOT_X86_SHA` 显式指定其 SHA-256。
+- 本机已有 `ROAM_TOOLS`/`ROAM_DL` 缓存时，公开树按只读方式复用（不会向外部缓存写入）；外部 `ROAM_SIGNING_DIR` 同理，不得复制到仓库。
+
+## 匿名启动耗时统计
+
+- Android 客户端仅使用 Android SDK / Java 标准库（HTTPS 默认 `HttpsURLConnection`），无额外第三方库。
+- 公开构建的统计端点与数据字段见 [startup-metrics/CONTRACT.md](startup-metrics/CONTRACT.md)；服务端不在本仓库分发。

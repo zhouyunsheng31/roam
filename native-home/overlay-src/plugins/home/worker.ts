@@ -46,6 +46,7 @@ function desktopPrompt(things: readonly HeldThing<typeof HomeStateKind>[]): Prom
 				version: read.version.value,
 				theme: read.theme.value as "A" | "B" | "C",
 				avatar: read.avatar.value as Static<typeof HomeStatePublic>["avatar"],
+				themeColor: read.themeColor.value as Static<typeof HomeStatePublic>["themeColor"],
 				wallpaper: read.wallpaper.value as Static<typeof HomeStatePublic>["wallpaper"],
 				pages: read.pages.value as Static<typeof HomeStatePublic>["pages"],
 				apps: read.apps.value as Static<typeof HomeStatePublic>["apps"],
@@ -62,7 +63,7 @@ const THING_NOTE =
 function getState() {
 	return defineTool({
 		name: "get",
-		description: `Reads the shared Roam desktop state (version, avatar, wallpaper, app layout pages). ${THING_NOTE} Answers \`{ state }\`.`,
+		description: `Reads the shared Roam desktop state (version, avatar, theme color, wallpaper, app layout pages). ${THING_NOTE} Answers \`{ state }\`.`,
 		parameters: obj({ thing: HomeStateId }),
 		structuredOutputSchema: obj({ state: HomeStatePublic }),
 		replay: "safe",
@@ -74,6 +75,7 @@ function getState() {
 						version: read.version.value,
 						theme: read.theme.value,
 						avatar: read.avatar.value,
+						themeColor: read.themeColor.value,
 						wallpaper: read.wallpaper.value,
 						pages: read.pages.value,
 						apps: read.apps.value,

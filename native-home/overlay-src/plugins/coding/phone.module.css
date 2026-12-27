@@ -3,7 +3,7 @@
  * navigation. Scoped to html[data-roam-coding-phone] so desktop Coding stays Pi's own. */
 
 html[data-roam-coding-phone] {
-	--roam-phone-bg: var(--roam-wall-bg, #f2f3f5);
+	--roam-phone-bg: var(--roam-theme-color-light, #dcecf7);
 	--roam-phone-panel: #ffffff;
 	--roam-phone-card: #ffffff;
 	--roam-phone-ink: #17181b;
@@ -16,7 +16,7 @@ html[data-roam-coding-phone] {
 }
 
 html[data-roam-coding-phone][data-color-scheme="dark"] {
-	--roam-phone-bg: #0e1013;
+	--roam-phone-bg: var(--roam-theme-color-dark, #1a2632);
 	--roam-phone-panel: #15181c;
 	--roam-phone-card: #1d2126;
 	--roam-phone-ink: #f2f4f6;
@@ -30,7 +30,7 @@ html[data-roam-coding-phone][data-color-scheme="dark"] {
 
 @media (prefers-color-scheme: dark) {
 	html[data-roam-coding-phone]:not([data-color-scheme="light"]) {
-		--roam-phone-bg: #0e1013;
+		--roam-phone-bg: var(--roam-theme-color-dark, #1a2632);
 		--roam-phone-panel: #15181c;
 		--roam-phone-card: #1d2126;
 		--roam-phone-ink: #f2f4f6;
@@ -51,6 +51,16 @@ html[data-roam-coding-phone] body {
 /* The whole page frame follows the finger while pulling down (revealing the neutral backdrop behind). */
 html[data-roam-coding-phone] [data-frame="app"] {
 	transform: translate3d(0, var(--roam-pull-y, 0px), 0);
+}
+
+/* The whole phone Coding window (top bar + white panel) is one rounded card while it is lifted above the desktop
+ * or the pull-down backdrop: follow-the-finger pull, settle-back after a short pull and the closing transition all
+ * share the same 28px top corners. At rest the window fills the screen with square corners so no edge leaks. */
+html[data-roam-coding-phone][data-roam-pull] [data-frame="app"] {
+	border-top-left-radius: 28px;
+	border-top-right-radius: 28px;
+	overflow: hidden;
+	overflow: clip;
 }
 
 html[data-roam-coding-phone][data-roam-pull] [data-frame="app"] {

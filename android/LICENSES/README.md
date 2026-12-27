@@ -1,6 +1,6 @@
 # Roam Pocket 第三方组件与许可清单
 
-本目录保存构建与分发 Roam Pocket 0.2.2 所需的第三方许可文本、PRoot 对应源码与构建/重链接材料。
+本目录保存构建与分发 Roam Pocket 0.2.3 所需的第三方许可文本、PRoot 对应源码与构建/重链接材料。
 公开源码树不包含测试签名密钥（`.signing/`）、构建缓存（`.cache/`）或历史交付 APK。
 
 | 组件 | 版本 | 许可 | 位置 / 来源 | 分发义务 |
@@ -13,7 +13,7 @@
 | AndroidX WebKit | 1.12.1 (`androidx.webkit:webkit`) | Apache-2.0 | `androidx-webkit-LICENSE.txt`；dex 内含其 classes | 保留 LICENSE/NOTICE；Apache-2.0 §4 |
 | AndroidX Annotation | 1.8.1 (`androidx.annotation:annotation-jvm`) | Apache-2.0 | 仅编译期 classpath，不进入 dex | 不分发二进制 |
 | Roam Agent 插件 (`roam.environment`) | 0.2.0 | 本项目代码；`agent/package.json` 声明 `MIT` | `../../agent/`；payload `/opt/roam-extras/plugins/roam.environment/` | 随项目源码分发，保留 `agent/package.json` 的许可声明 |
-| Roam Native Home / Launcher UI / 启动优化 / 独立 Web 插件 | 随 0.2.2 | 本项目代码；根目录暂无整体 LICENSE；`web-app-plugin/package.json` 声明 `UNLICENSED`，其余目录暂无单独许可声明 | `../../native-home/`、`../../launcher-ui/`、`../../boot-perf/`、`../../hot-apply/`、`../../boot-022/`、`../../web-app-plugin/` | 复用/再分发前以各组件实际声明与权利人说明为准 |
+| Roam Native Home / Launcher UI / 即时桌面 UI / 启动优化 / 独立 Web 插件 | 随 0.2.3 | 本项目代码；根目录暂无整体 LICENSE；`web-app-plugin/package.json` 声明 `UNLICENSED`，其余目录暂无单独许可声明 | `../../native-home/`、`../../launcher-ui/`、`../../instant-start/`、`../../boot-perf/`、`../../hot-apply/`、`../../boot-022/`、`../../boot-023/`、`../../web-app-plugin/` | 复用/再分发前以各组件实际声明与权利人说明为准 |
 
 ## 构建期工具（不随 APK 分发）
 

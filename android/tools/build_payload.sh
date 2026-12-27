@@ -11,14 +11,17 @@
 #   ROAM_PI_ROAM_DIR     complete unpacked @earendil-works/pi-roam 1.12.0 package root
 #                        (with a real node_modules directory); default:
 #                        ../native-home/runtime if present, else the local install
-#   ROAM_PAYLOAD_DIR     output directory (default: dist/payload-${ROAM_VERSION:-0.2.2})
+#   ROAM_DL              download/cache directory (default: android/.cache/dl); external value is read-only
+#   ROAM_PAYLOAD_DIR     output directory (default: dist/payload-${ROAM_VERSION:-0.2.3})
 #   ROAM_SKIP_PAYLOAD=1  reuse existing outputs in ROAM_PAYLOAD_DIR if present
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-DL="$ROOT/.cache/dl"
+DL="${ROAM_DL:-$ROOT/.cache/dl}"
+EXTERNAL_DL=0
+if [ -n "${ROAM_DL:-}" ] && [ "$DL" != "$ROOT/.cache/dl" ]; then EXTERNAL_DL=1; fi
 STAGE="$ROOT/.cache/payload-stage"
-VERSION_NAME="${ROAM_VERSION:-0.2.2}"
+VERSION_NAME="${ROAM_VERSION:-0.2.3}"
 OUT="${ROAM_PAYLOAD_DIR:-$ROOT/dist/payload-${VERSION_NAME}}"
 TMP_OUT="$ROOT/.cache/payload-out"
 
@@ -67,13 +70,19 @@ if (a < 26 || (a === 26 && (b < 15 || (b === 15 && c < 1)))) {
 }' || die "Node.js 版本需 >= 26.15.1: $NODE_BIN"
 PROOT_X86="${ROAM_PROOT_X86:-$DL/proot-x86_64-static}"
 PROOT_X86_URL="https://github.com/proot-me/proot/releases/download/v5.5.0/proot"
-PROOT_X86_SHA="db185300a9daabbce86aca7632d8c7fdc4249f6f153171954013b70c5f491ec0"
+PROOT_X86_SHA="${ROAM_PROOT_X86_SHA:-db185300a9daabbce86aca7632d8c7fdc4249f6f153171954013b70c5f491ec0}"
 
-mkdir -p "$DL" "$OUT" "$ROOT/.cache"
+if [ "$EXTERNAL_DL" = "1" ]; then
+  [ -d "$DL" ] || die "外部 ROAM_DL 不存在: $DL"
+else
+  mkdir -p "$DL"
+fi
+mkdir -p "$OUT" "$ROOT/.cache"
 
 fetch() {
   local url="$1" dest="$2" want="$3"
   if [ ! -f "$dest" ]; then
+    [ "$EXTERNAL_DL" = "0" ] || die "外部 ROAM_DL 缺少缓存文件: $dest（公共构建不写入外部缓存）"
     log "下载 $(basename "$dest")"
     curl -fsSL --retry 3 --connect-timeout 15 --max-time 300 -o "$dest.part" "$url"
     mv "$dest.part" "$dest"
@@ -92,6 +101,11 @@ fetch "$PIROAM_LICENSE_URL" "$DL/pi-roam-LICENSE.txt" "$PIROAM_LICENSE_SHA"
 if [ ! -x "$PROOT_X86" ]; then
   fetch "$PROOT_X86_URL" "$PROOT_X86" "$PROOT_X86_SHA"
   chmod +x "$PROOT_X86"
+else
+  got_proot="$(sha256sum "$PROOT_X86" | awk '{print $1}')"
+  if [ "$got_proot" != "$PROOT_X86_SHA" ]; then
+    die "现有 x86_64 PRoot SHA-256 不匹配: $PROOT_X86 ($got_proot != $PROOT_X86_SHA；若复用已校验的本机构建缓存，请显式设置 ROAM_PROOT_X86_SHA)"
+  fi
 fi
 
 if [ ! -f "$PI_SRC/package.json" ]; then
@@ -362,7 +376,7 @@ APPLY_OPT_SCRIPT="${ROAM_APPLY_OPT_SCRIPT:-$ROOT/../boot-022/apply_opt.py}"
 APPLY_OPT_APPLIED=0
 APPLY_OPT_RESULT="$STAGE/work/apply-opt-result.json"
 if [ "${ROAM_SKIP_APPLY_OPT:-0}" = "1" ]; then
-  log "ROAM_SKIP_APPLY_OPT=1: 跳过 base cache/facet-opt 优化（仅调试；0.2.2 正式验包要求 applyOpt.applied=true）"
+  log "ROAM_SKIP_APPLY_OPT=1: 跳过 base cache/facet-opt 优化（仅调试；0.2.2+ 正式验包要求 applyOpt.applied=true）"
 else
   [ -f "$APPLY_OPT_SCRIPT" ] || die "找不到 apply_opt 脚本: $APPLY_OPT_SCRIPT（设置 ROAM_APPLY_OPT_SCRIPT）"
   [ -d "$STAGE/rootfs/opt/pi-roam/node_modules/esbuild" ] || die "staging 缺少真实 node_modules/esbuild，apply_opt 无法在最终 ARM64 环境验证 base cache"
@@ -425,6 +439,117 @@ PYCHK
   RUNTIME_MAIN_SHA_AFTER="$(sha256sum "$PI_SRC/dist/main.js" | awk '{print $1}')"
   [ "$RUNTIME_MAIN_SHA_BEFORE" = "$RUNTIME_MAIN_SHA_AFTER" ] || die "apply_opt.py 修改了 native-home runtime 源文件（应为 staging-only）"
   APPLY_OPT_APPLIED=1
+fi
+
+# boot-023 (0.2.3): verified-metadata state + base output pack + 31 prebuilt worker
+# facets, applied to the staging after boot-022, BEFORE ledger/manifest/tar.
+APPLY_OPT23_SCRIPT="${ROAM_APPLY_OPT23_SCRIPT:-$ROOT/../boot-023/apply_opt23.py}"
+APPLY_OPT23_APPLIED=0
+APPLY_OPT23_RESULT="$STAGE/work/apply-opt23-result.json"
+if [ "${ROAM_SKIP_APPLY_OPT23:-0}" = "1" ]; then
+  log "ROAM_SKIP_APPLY_OPT23=1: 跳过 boot-023 fast23 优化（仅调试；0.2.3 正式验包要求 applyOpt23.applied=true）"
+else
+  [ -f "$APPLY_OPT23_SCRIPT" ] || die "找不到 apply_opt23 脚本: $APPLY_OPT23_SCRIPT（设置 ROAM_APPLY_OPT23_SCRIPT）"
+  [ -d "$STAGE/rootfs/opt/pi-roam-cache/base" ] || die "staging 缺少 boot-022 base cache，apply_opt23 需要先运行 apply_opt"
+  [ -f "$STAGE/rootfs/opt/pi-roam-cache/base/manifest.json" ] || die "staging 缺少 boot-022 base manifest"
+  RUNTIME_MAIN_SHA_BEFORE="$(sha256sum "$PI_SRC/dist/main.js" | awk '{print $1}')"
+  log "运行 boot-023 apply_opt23.py --staging-root $STAGE/rootfs --summary-out $APPLY_OPT23_RESULT"
+  APPLY_OPT23_LOG="$STAGE/work/apply-opt23.log"
+  if ! python3 "$APPLY_OPT23_SCRIPT" --staging-root "$STAGE/rootfs" --proot "$PROOT_X86" --node "$NODE_BIN" --host-node-modules "$NM_TARGET" --summary-out "$APPLY_OPT23_RESULT" > "$APPLY_OPT23_LOG" 2>&1; then
+    cat "$APPLY_OPT23_LOG" >&2 || true
+    die "apply_opt23.py 失败（staging: $STAGE/rootfs）"
+  fi
+  sed 's/^/[apply-opt23] /' "$APPLY_OPT23_LOG"
+  python3 - "$APPLY_OPT23_RESULT" "$STAGE/rootfs" <<'PYCHK' || die "apply_opt23.py 输出摘要无效"
+import hashlib,json,os,sys
+res_path, staging = sys.argv[1:3]
+try:
+    d=json.load(open(res_path, encoding='utf-8'))
+except Exception as e:
+    print('invalid apply-opt23 summary JSON:', e); sys.exit(1)
+def sha(p):
+    h=hashlib.sha256()
+    with open(p,'rb') as f:
+        for b in iter(lambda: f.read(1<<20), b''): h.update(b)
+    return h.hexdigest()
+if d.get('schema') != 1 or d.get('applied') is not True:
+    print('applyOpt23 schema/applied invalid'); sys.exit(1)
+main=d.get('mainJs') or {}
+mk=main.get('markers') or {}
+for k in ('prewarm','baseCache','facetOpt','fast23'):
+    if mk.get(k) is not True: print('main.js marker missing:', k); sys.exit(1)
+mp=os.path.join(staging,'opt/pi-roam/dist/main.js')
+if not os.path.isfile(mp) or len(main.get('finalSha256',''))!=64 or sha(mp)!=main['finalSha256']:
+    print('applyOpt23 main.js final sha mismatch'); sys.exit(1)
+s=open(mp, encoding='utf-8').read()
+if s.count('/* pi-roam-fast23-v1 */') != 1:
+    print('fast23 marker count invalid'); sys.exit(1)
+for needle in ('fast23/base_loader23.mjs','facet-cache-23.mjs','PI_ROAM_PREWARM_WORKER23'):
+    if needle not in s: print('fast23 main.js hook missing:', needle); sys.exit(1)
+base=d.get('base') or {}
+if base.get('manifest') != 'opt/pi-roam-cache/fast23/manifest.json' or base.get('pack') != 'opt/pi-roam-cache/fast23/base.pack':
+    print('applyOpt23 base paths invalid'); sys.exit(1)
+for k in ('outputs','inputs','dirs','packageJsons'):
+    if not isinstance(base.get(k),int) or base.get(k)<=0: print('applyOpt23 base.%s missing/zero'%k); sys.exit(1)
+if int(base.get('outputs')) <= 0: print('applyOpt23 base outputs missing/zero:', base.get('outputs')); sys.exit(1)
+mpath=os.path.join(staging, base['manifest']); ppath=os.path.join(staging, base['pack'])
+if not os.path.isfile(mpath) or sha(mpath)!=base.get('manifestSha256'):
+    print('fast23 manifest missing/hash mismatch'); sys.exit(1)
+if not os.path.isfile(ppath) or os.path.getsize(ppath)!=base.get('packBytes') or sha(ppath)!=base.get('packSha256'):
+    print('fast23 base.pack missing/hash/bytes mismatch'); sys.exit(1)
+try:
+    fm=json.load(open(mpath, encoding='utf-8'))
+except Exception as e:
+    print('unreadable fast23 manifest:', e); sys.exit(1)
+if fm.get('schema')!=1 or not isinstance(fm.get('outputs'),list) or len(fm['outputs'])!=base.get('outputs'):
+    print('fast23 manifest schema/outputs mismatch'); sys.exit(1)
+pk=fm.get('pack') or {}
+if pk.get('path')!='/opt/pi-roam-cache/fast23/base.pack' or pk.get('bytes')!=base.get('packBytes') or pk.get('sha256')!=base.get('packSha256'):
+    print('fast23 manifest pack metadata mismatch'); sys.exit(1)
+if len(fm.get('inputs',[]))!=base.get('inputs') or len(fm.get('dirs',[]))!=base.get('dirs') or len(fm.get('packageJsons',[]))!=base.get('packageJsons'):
+    print('fast23 manifest inputs/dirs/packageJsons count mismatch'); sys.exit(1)
+worker=d.get('worker') or {}
+if worker.get('skipped') is not False: print('fast23 worker prewarm skipped (must run for formal build)'); sys.exit(1)
+ew=worker.get('expectedWorkers'); added=worker.get('added') or []
+if not isinstance(ew,int) or ew<=0 or len(added)!=ew: print('fast23 worker added/expected mismatch'); sys.exit(1)
+counts=worker.get('counts') or {}
+if counts.get('worker')!=ew or worker.get('changed'):
+    print('fast23 worker counts/changed invalid'); sys.exit(1)
+files=d.get('files') or []
+if not isinstance(files,list) or len(files)!=d.get('fileCount') or not files:
+    print('applyOpt23 files list/count invalid'); sys.exit(1)
+if sum(int(f.get('bytes',-1)) for f in files)!=d.get('totalBytes'):
+    print('applyOpt23 totalBytes mismatch'); sys.exit(1)
+if len(files)>6000 or d.get('totalBytes',0)>64*1024*1024:
+    print('applyOpt23 exceeds caps: files=%d bytes=%d'%(len(files),d.get('totalBytes',0))); sys.exit(1)
+paths=set()
+facet_set={'opt/pi-roam-cache/facets/'+str(r) for r in added}
+plan_mods={'opt/pi-roam-cache/fast23/state.mjs','opt/pi-roam-cache/fast23/base_loader23.mjs','opt/pi-roam-cache/fast23/manifest.json','opt/pi-roam-cache/fast23/base.pack','opt/pi-roam-cache/facet-cache-23.mjs'}
+pf=d.get('planFiles')
+if pf is not None:
+    if not isinstance(pf,list) or len(pf)!=5 or {x.get('path') for x in pf} != plan_mods:
+        print('applyOpt23 planFiles must be the 5 fast23 module/pack files'); sys.exit(1)
+for f in files:
+    p=str(f.get('path','')); h=str(f.get('sha256','')); b=f.get('bytes')
+    if not p or p.startswith('/') or '..' in p.split('/') or len(h)!=64 or not isinstance(b,int) or b<0:
+        print('bad applyOpt23 file entry:', p); sys.exit(1)
+    if p in paths: print('duplicate applyOpt23 path:', p); sys.exit(1)
+    paths.add(p)
+    if not (p=='opt/pi-roam/dist/main.js' or p in ('opt/pi-roam-cache/fast23/state.mjs','opt/pi-roam-cache/fast23/base_loader23.mjs','opt/pi-roam-cache/fast23/manifest.json','opt/pi-roam-cache/fast23/base.pack','opt/pi-roam-cache/facet-cache-23.mjs') or p in facet_set):
+        print('applyOpt23 file outside allowed paths:', p); sys.exit(1)
+    full=os.path.join(staging,p)
+    if not os.path.isfile(full) or os.path.getsize(full)!=b or sha(full)!=h:
+        print('applyOpt23 summary file mismatch in staging:', p); sys.exit(1)
+for req in ('opt/pi-roam/dist/main.js','opt/pi-roam-cache/fast23/state.mjs','opt/pi-roam-cache/fast23/base_loader23.mjs','opt/pi-roam-cache/fast23/manifest.json','opt/pi-roam-cache/fast23/base.pack','opt/pi-roam-cache/facet-cache-23.mjs'):
+    if req not in paths: print('applyOpt23 missing required path:', req); sys.exit(1)
+for r in added:
+    if 'opt/pi-roam-cache/facets/'+str(r) not in paths: print('applyOpt23 missing worker facet file:', r); sys.exit(1)
+print('apply-opt23 summary ok: baseOutputs=%s packBytes=%s workerAdded=%s files=%s totalBytes=%s' % (
+    base.get('outputs'), base.get('packBytes'), len(added), len(files), d.get('totalBytes')))
+PYCHK
+  RUNTIME_MAIN_SHA_AFTER="$(sha256sum "$PI_SRC/dist/main.js" | awk '{print $1}')"
+  [ "$RUNTIME_MAIN_SHA_BEFORE" = "$RUNTIME_MAIN_SHA_AFTER" ] || die "apply_opt23.py 修改了 native-home runtime 源文件（应为 staging-only）"
+  APPLY_OPT23_APPLIED=1
 fi
 
 # Restored base files: previous overlay override paths that the current overlay
@@ -510,6 +635,9 @@ python3 "$ROOT/tools/payload_ledger.py" record \
   --apply-opt-script "$APPLY_OPT_SCRIPT" \
   --apply-opt-result "$APPLY_OPT_RESULT" \
   --apply-opt-applied "$APPLY_OPT_APPLIED" \
+  --apply-opt23-script "$APPLY_OPT23_SCRIPT" \
+  --apply-opt23-result "$APPLY_OPT23_RESULT" \
+  --apply-opt23-applied "$APPLY_OPT23_APPLIED" \
   --restored-base-files "$RESTORED_BASE_JSON" \
   --extra-plugins-json "$EXTRA_JSON" \
   --out "$LEDGER" | sed 's/^/[payload] /'
@@ -560,6 +688,13 @@ meta={
     "facetOptSha256": (ao.get("facetOpt") or {}).get("sha256",""),
     "validatedAgainst": (ao.get("base") or {}).get("validatedAgainst",""),
   },
+  "applyOpt23": {
+    "applied": bool((ledger.get("applyOpt23") or {}).get("applied")),
+    "scriptSha256": (ledger.get("applyOpt23") or {}).get("scriptSha256",""),
+    "mainJsFinalSha256": (ledger.get("applyOpt23") or {}).get("mainJsFinalSha256",""),
+    "packSha256": ((ledger.get("applyOpt23") or {}).get("base") or {}).get("packSha256",""),
+    "workerAdded": len(((ledger.get("applyOpt23") or {}).get("worker") or {}).get("added") or []),
+  },
   "builtAt":datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
 }
 json.dump(meta, open(sys.argv[1],'w'), ensure_ascii=False, indent=2)
@@ -577,6 +712,10 @@ for f in ledger.get('prewarm',{}).get('cacheEntries',[]):
     files.append({"path":f["path"],"bytes":int(f["bytes"]),"sha256":f["sha256"]})
 for f in ledger.get('applyOpt',{}).get('files',[]):
     files.append({"path":f["path"],"bytes":int(f["bytes"]),"sha256":f["sha256"]})
+for f in ledger.get('applyOpt23',{}).get('files',[]):
+    if f["path"] == "opt/pi-roam/dist/main.js":
+        continue  # already in finalOverlayFiles with the same final hash (verified by ledger)
+    files.append({"path":f["path"],"bytes":int(f["bytes"]),"sha256":f["sha256"]})
 for f in ledger.get('restoredBaseFiles',[]):
     files.append({"path":f["path"],"bytes":int(f["bytes"]),"sha256":f["sha256"]})
 for p in ledger.get('extraPlugins',[]):
@@ -585,11 +724,15 @@ for p in ledger.get('extraPlugins',[]):
                       "bytes":int(f["bytes"]),"sha256":f["sha256"]})
 b=open(meta,'rb').read()
 files.append({"path":"opt/roam-payload.json","bytes":len(b),"sha256":hashlib.sha256(b).hexdigest()})
-files.sort(key=lambda x:x["path"])
-seen=set()
+by={}
 for f in files:
-    if f["path"] in seen: raise SystemExit("duplicate piUpdate path: "+f["path"])
-    seen.add(f["path"])
+    p=f["path"]
+    if p in by:
+        if by[p]["bytes"]!=f["bytes"] or by[p]["sha256"]!=f["sha256"]:
+            raise SystemExit("duplicate piUpdate path with different content: "+p)
+        continue
+    by[p]=f
+files=sorted(by.values(), key=lambda x:x["path"])
 plan={"schema":1,"uncompressedBytes":sum(f["bytes"] for f in files),
       "fileCount":len(files),"files":files,"removedPaths":[]}
 MAX_PI_UPDATE_FILES=20000
@@ -685,6 +828,7 @@ m={
   "prewarm":ledger["prewarm"],
   "hotApply":ledger["hotApply"],
   "applyOpt":ledger.get("applyOpt",{}),
+  "applyOpt23":ledger.get("applyOpt23",{}),
   "restoredBaseFiles":ledger.get("restoredBaseFiles",[]),
   "extraPlugins":extra,
   "piUpdate":pi_update,
@@ -699,6 +843,7 @@ summary={k:m[k] for k in ("schema","payloadVersion","archive","archiveSha256","a
 summary["extraPlugins"]=[{k:v for k,v in p.items() if k!="files"} | {"files":len(p.get("files",[]))} for p in m["extraPlugins"]]
 summary["hotApply"]=m["hotApply"]
 summary["applyOpt"]={k:v for k,v in m.get("applyOpt",{}).items() if k not in ("files","patchMarkers")}
+summary["applyOpt23"]={k:v for k,v in m.get("applyOpt23",{}).items() if k not in ("files","patchMarkers")}
 summary["restoredBaseFiles"]={"files":len(m.get("restoredBaseFiles",[])),"bytes":sum(int(f.get("bytes",0)) for f in m.get("restoredBaseFiles",[]))}
 summary["piUpdate"]={"schema":pi_update["schema"],"uncompressedBytes":pi_update["uncompressedBytes"],"fileCount":pi_update["fileCount"],"removedPaths":len(pi_update.get("removedPaths",[]))}
 summary["overlaySourceFiles"]=len(m["overlaySource"]["files"])

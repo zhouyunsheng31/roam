@@ -244,6 +244,11 @@ public final class StatusSnapshot {
         JsonUtil.appendLongField(sb, false, "piExtractMs", st.piExtractMs);
         JsonUtil.appendLongField(sb, false, "piBackupMs", st.piBackupMs);
         JsonUtil.appendLongField(sb, false, "piApplyMs", st.piApplyMs);
+        JsonUtil.appendLongField(sb, false, "instantMs", st.instantMs);
+        JsonUtil.appendLongField(sb, false, "piHomeMs", st.piHomeMs);
+        JsonUtil.appendLongField(sb, false, "handoffMs", st.handoffMs);
+        JsonUtil.appendLongField(sb, false, "codingInputMs", st.codingInputMs);
+        JsonUtil.appendLongField(sb, false, "codingSendMs", st.codingSendMs);
         sb.append('}');
     }
 

@@ -40,7 +40,7 @@ if b.get("httpReachable") is not True or b.get("httpStatus") != 200: err("bridge
 st = b.get("startup")
 if not isinstance(st, dict): err("bridge startup object")
 else:
-    allowed_st = {"kind","appUpdated","payloadUpdated","extracted","interactive","totalMs","preflightMs","extractMs","cleanupMs","envSyncMs","spawnMs","httpMs","webMs","interactiveMs","piExtractMs","piBackupMs","piApplyMs"}
+    allowed_st = {"kind","appUpdated","payloadUpdated","extracted","interactive","totalMs","preflightMs","extractMs","cleanupMs","envSyncMs","spawnMs","httpMs","webMs","interactiveMs","piExtractMs","piBackupMs","piApplyMs","instantMs","piHomeMs","handoffMs","codingInputMs","codingSendMs"}
     if set(st.keys()) != allowed_st: err(f"bridge startup keys {sorted(st.keys())}")
     if st.get("kind") not in {"unknown","first_install","update","cold_reuse","hot_resume"}: err("bridge startup kind")
     for k in allowed_st - {"kind","appUpdated","payloadUpdated","extracted","interactive"}:
@@ -86,7 +86,7 @@ if os.path.exists(backup_sample):
 ls_path = f"{work}/last-startup.json"
 if os.path.exists(ls_path):
     lsj = json.load(open(ls_path))
-    required = {"schema","completedAt","appVersion","clock","kind","appUpdated","payloadUpdated","extracted","interactive","totalMs","preflightMs","extractMs","cleanupMs","envSyncMs","spawnMs","httpMs","webMs","interactiveMs","piExtractMs","piBackupMs","piApplyMs"}
+    required = {"schema","completedAt","appVersion","clock","kind","appUpdated","payloadUpdated","extracted","interactive","totalMs","preflightMs","extractMs","cleanupMs","envSyncMs","spawnMs","httpMs","webMs","interactiveMs","piExtractMs","piBackupMs","piApplyMs","instantMs","piHomeMs","handoffMs","codingInputMs","codingSendMs"}
     if set(lsj.keys()) != required: err(f"last-startup keys {sorted(lsj.keys())}")
     if lsj.get("schema") != 1 or lsj.get("clock") != "monotonic": err("last-startup schema/clock")
     if lsj.get("kind") not in {"first_install","update","cold_reuse"} or lsj.get("interactive") is not True:
