@@ -5,6 +5,7 @@ import app.roam.pocket.HardlinkProbe;
 import app.roam.pocket.HomeSeeder;
 import app.roam.pocket.HttpProbe;
 import app.roam.pocket.PiScripts;
+import app.roam.pocket.StartupLog;
 import app.roam.pocket.JsonUtil;
 import app.roam.pocket.LocalWebScripts;
 import app.roam.pocket.MetricsPromptPosition;
@@ -79,6 +80,20 @@ public final class RunHostTests {
         testDiagnosticsStages();
         testStartupTrace();
         testDiagnosticReport();
+        StartupLog log = new StartupLog();
+        log.record("activity-create");
+        log.record("home-list");
+        log.record("home-list");
+        log.record("http://127.0.0.1/owner/#SECRET");
+        String waiting = log.report();
+        check(waiting.contains("activity-create") && waiting.contains("home-list")
+                && waiting.indexOf("home-list") == waiting.lastIndexOf("home-list")
+                && !waiting.contains("SECRET"), "copy during startup: fixed events without URLs or repeated polls");
+        log.record("web-error code=-2");
+        log.record("retry");
+        log.record("home-rendered");
+        check(log.report().contains("web-error code=-2") && log.report().contains("home-rendered"),
+                "failure and subsequent success are both retained");
         testProcessProbe(work);
         testUpgradePolicy();
         testHomeSeeder(work);
@@ -1977,6 +1992,7 @@ public final class RunHostTests {
         Map<String, String> scripts = new LinkedHashMap<String, String>();
         scripts.put("helper", PiScripts.helperJs());
         scripts.put("piProbe", PiScripts.piProbeJs());
+        scripts.put("startupStage", PiScripts.startupStageJs());
         scripts.put("desktopReady", PiScripts.desktopReadyJs());
         scripts.put("signInMarker", PiScripts.signInMarkerJs());
         scripts.put("promptRects", PiScripts.promptRectsJs());
@@ -2033,6 +2049,12 @@ public final class RunHostTests {
                 + "  } catch (e) { bad++; console.log('STUB ERROR ' + name + ': ' + e.message); }\n"
                 + "}\n"
                 + "run('piProbe', (out) => { const m = JSON.parse(out); return m.d === true && m.p === true && m.v === '12' && m.h === 'abc' && m.pg === 1 && m.ai === 'working' && m.c === true && m.inp === true && m.send === true; });\n"
+                + "const probe = new vm.Script(fs.readFileSync(path.join(dir,'startupStage.js'),'utf8'));\n"
+                + "for (const [marker,expected] of [['list',1],['missing',2],['state',3],['legacy',4],['home',5],['coding',6],['empty',0]]) {\n"
+                + "  const ctx=env(); ctx.location={pathname:'/'}; ctx.document.body.innerText='';\n"
+                + "  ctx.document.querySelector=s=>s==='[data-roam-home-wait]'&&expected>0&&expected<4?{getAttribute:()=>marker}:s==='[data-roam-loading]'&&marker==='legacy'||s.includes('[data-roam-home-app]')&&marker==='home'||s==='[data-coding-app]'&&marker==='coding';\n"
+                + "  if(probe.runInContext(ctx)!==expected)throw new Error('startup stage '+marker);\n"
+                + "}\n"
                 + "run('desktopReady', (out) => out === true);\n"
                 + "run('promptRects', (out) => { const m = JSON.parse(out); return m.w === 393 && m.h === 852 && Array.isArray(m.grid) && Array.isArray(m.dock) && m.grid[0] === 255; });\n"
                 + "run('signInMarker', (out) => out === false);\n"

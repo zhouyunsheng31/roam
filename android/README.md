@@ -7,8 +7,7 @@ Pi Roam Coding 界面。原生加载页只等待实际服务和 Pi 页面，不�
 
 > **0.2.4**：`versionName=0.2.4`、`versionCode=7`，arm64-v8a，`minSdk=26`，`targetSdk=28`
 > （PRoot 在当前 Android 上执行 rootfs ELF 需要 `extractNativeLibs=true`；Google Play 不受理
-> targetSdk 28 新应用，仅适用于 GitHub Releases/官网侧载）。Linux payload 可直接复用 0.2.3 已验证的同一份
-> 原始归档（`payloadVersion` 仍为 `roam-pocket-0.2.3-…`）。构建脚本会在 `.signing/` 生成一次性本地
+> targetSdk 28 新应用，仅适用于 GitHub Releases/官网侧载）。构建脚本会在 `.signing/` 生成一次性本地
 > 测试签名；公开仓库不包含任何签名密钥。已安装旧版 0.2.x 的用户如需覆盖升级并保留数据，请从
 > 本仓库 Releases 下载使用同一签名的预发布 APK；自行构建的 APK 签名不同，Android 会拒绝覆盖安装
 > （需卸载重装并会丢失应用数据）。仓库不索要、不接收也不分发私有签名密钥。
@@ -78,8 +77,6 @@ cd ../native-home && ./build.sh
 # 2) 构建 payload 与 APK（默认 0.2.4 / versionCode 7）
 cd ../android
 ./build.sh
-# 复用 0.2.3 已验证 Linux payload（只重打 Android 应用层，不重打包 Linux 环境）
-# ROAM_SKIP_PAYLOAD=1 ROAM_PAYLOAD_DIR="$PWD/dist/payload-0.2.3" ./build.sh
 # 3) 静态验包（签名、16 KiB 对齐、manifest、权限、dex、ELF pin、payload ledger）
 ./verify.sh dist/Roam-0.2.4.apk
 # 4) 可选：主机 JVM 单测 + 真实 payload 解压/JSON 契约 + ledger 校验
@@ -90,9 +87,7 @@ cd ../android
 - 产物：`dist/Roam-0.2.4.apk`、`dist/payload-0.2.4/roam-linux-arm64.tar.gz`、
   `dist/payload-0.2.4/payload-manifest.json`、`dist/SHA256SUMS-0.2.4`、`dist/build-info-0.2.4.txt`、
   `dist/verification-0.2.4.txt`。
-- 复用已有 payload（只改 Java/资源/Manifest）：`ROAM_SKIP_PAYLOAD=1 ./build.sh`；0.2.4 可指向
-  `ROAM_PAYLOAD_DIR="$PWD/dist/payload-0.2.3"` 直接复用 0.2.3 已验证 Linux payload
-  （`payloadVersion` 仍为 `roam-pocket-0.2.3-…`，验证/升级脚本均接受）。
+- 本次须重新构建 native-home 和 payload。只有后续仅改 Android 壳时才可复用已更新的包。
 - 指定签名目录：`ROAM_SIGNING_DIR=/path ./build.sh`（用于自有签名构建；Releases 预发布包所用密钥
   不在仓库中）。未提供时脚本在 `.signing/` 生成一次性本地测试密钥（`roam-pocket-test.p12` +
   `.pass`，权限 0600，已被 `.gitignore` 忽略）。

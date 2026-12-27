@@ -568,6 +568,7 @@ type MetricsSettingsView = {
 };
 
 type StartupMetricsBridge = {
+	copyStartupLog?: () => Promise<unknown>;
 	getStartupMetricsSettings?: () => Promise<unknown>;
 	setStartupMetricsConsent?: (enabled: boolean) => Promise<unknown>;
 };
@@ -749,6 +750,13 @@ function StartupReportPage() {
 			<p className={styles.hint}>
 				默认关闭。打开即表示你同意自动上传；可随时在这里关闭。关闭会立即清空本机尚未上传的记录，之后不再发送；已上传的匿名统计无法撤回。
 			</p>
+			{startupMetricsBridge()?.copyStartupLog && (
+				<button type="button" className={styles.switchRow} onClick={() => {
+					void startupMetricsBridge()?.copyStartupLog?.().catch(() => setNotice("无法复制启动日志"));
+				}}>
+					复制启动日志
+				</button>
+			)}
 			{notice ? (
 				<p className={styles.hint} data-roam-startup-report-notice="" role="status">
 					{notice}

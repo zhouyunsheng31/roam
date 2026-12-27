@@ -125,6 +125,7 @@ public final class PocketRuntime {
 
     // Monotonic startup checkpoints (System.nanoTime; same process clock as MainActivity).
     private final Object extractLock = new Object();
+    final StartupLog startupLog = new StartupLog();
     private final long createdNanos = System.nanoTime();
     private volatile long launchStartNanos = -1L;
     private volatile long preflightEndNanos = -1L;
@@ -2081,6 +2082,7 @@ public final class PocketRuntime {
             mutator.apply(b);
             snap = b.build();
             current = snap;
+            startupLog.record(reason + " phase=" + snap.phase.wire);
         }
         try {
             writeRuntimeFiles(snap);

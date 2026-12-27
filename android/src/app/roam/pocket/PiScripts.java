@@ -29,6 +29,7 @@ public final class PiScripts {
                 + "document.addEventListener('pointerdown',function(ev){try{var t=ev.target;if(!t||!t.closest)return;"
                 + "if(t.closest('[data-roam-open-programming]')||t.closest('[data-roam-app=\"pi.coding.app\"]')){call('codingClick',{at:Date.now()});}}catch(e){}},true);}"
                 + "window.RoamAndroid={getStatus:function(){return call('getStatus');},getStatusSync:function(){return window.__ROAM_STATUS__||null;},"
+                + "copyStartupLog:function(){return call('copyStartupLog');},"
                 + "getStartupMetricsSettings:function(){return call('getStartupMetricsSettings');},"
                 + "setStartupMetricsConsent:function(enabled){return call('setStartupMetricsConsent',{enabled:!!enabled});}};"
                 + "window.RoamIcon={setIcon:function(name){"
@@ -59,6 +60,19 @@ public final class PiScripts {
 
     public static String signInMarkerJs() {
         return "(function(){try{return !!(window.localStorage&&window.localStorage.getItem('pi.sign-in'));}catch(e){return false;}})()";
+    }
+
+    /** Only fixed stage codes cross the native logging boundary. */
+    public static String startupStageJs() {
+        return "(function(){"
+                + "var wait=document.querySelector('[data-roam-home-wait]');"
+                + "if(wait){var stage=wait.getAttribute('data-roam-home-wait');"
+                + "return stage==='list'?1:stage==='missing'?2:3;}"
+                + "if(document.querySelector('[data-roam-loading]'))return 4;"
+                + "if(document.querySelector('[data-roam-home-app],[data-roam-launcher]'))return 5;"
+                + "if(document.querySelector('[data-coding-app]'))return 6;"
+                + "if(location.pathname.indexOf('/_pi-roam/sign-in/')===0)return 7;"
+                + "return document.body&&document.body.innerText.trim()?8:0;})()";
     }
 
     public static String desktopReadyJs() {

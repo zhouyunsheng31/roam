@@ -112,6 +112,12 @@ public class MainActivity extends Activity {
     private LinearLayout loadingBox;
     private RoamLiquidProgressView liquidProgress;
     private TextView loadingStageText;
+    private LinearLayout loadingActions;
+    private int pageLoadSeq;
+    private static final String[] PAGE_STAGES = {
+            "web-empty", "home-list", "home-record-missing", "home-state", "legacy-home-loading",
+            "home-rendered", "coding-rendered", "sign-in", "page-content"
+    };
     private FrameLayout failureLayer;
     private TextView failureTitle;
     private TextView failureDetail;
@@ -181,6 +187,7 @@ public class MainActivity extends Activity {
         prefs = getSharedPreferences(PREFS, Context.MODE_PRIVATE);
         localWebRegistry = LocalWebRegistry.forAndroidFilesDir(getFilesDir());
         runtime = PocketRuntime.get(this);
+        runtime.startupLog.record("activity-create");
         StatusSnapshot initialStatus = runtime.getStatus();
         boolean hotReadyOnCreate = initialStatus != null
                 && initialStatus.phase == StatusSnapshot.Phase.READY
@@ -957,6 +964,7 @@ public class MainActivity extends Activity {
     private View buildLoadingLayer() {
         loadingLayer = new FrameLayout(this);
         loadingLayer.setBackgroundColor(COLOR_SURFACE);
+        loadingLayer.setClickable(true); // Pi renders underneath; never pass a tap through the splash.
         loadingLayer.setLayoutParams(new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
@@ -1014,6 +1022,30 @@ public class MainActivity extends Activity {
         stageLp.topMargin = dp(12);
         loadingBox.addView(loadingStageText, stageLp);
 
+        Button copy = makeButton("复制日志", COLOR_SOFT, COLOR_ACCENT);
+        copy.setOnClickListener(v -> copyDiagnosticReport());
+        LinearLayout.LayoutParams copyLp = new LinearLayout.LayoutParams(dp(148), dp(48));
+        copyLp.topMargin = dp(16);
+        loadingBox.addView(copy, copyLp);
+
+        loadingActions = new LinearLayout(this);
+        loadingActions.setGravity(Gravity.CENTER);
+        loadingActions.setVisibility(View.GONE);
+        Button retry = makeButton("重新加载", COLOR_SOFT, COLOR_ACCENT);
+        retry.setOnClickListener(v -> onRetryPressed());
+        loadingActions.addView(retry);
+        Button coding = makeButton("直接进入编程", COLOR_ACCENT, Color.WHITE);
+        coding.setOnClickListener(v -> {
+            if (webView == null || runtime.getStatus().phase != StatusSnapshot.Phase.READY) return;
+            runtime.startupLog.record("open-coding");
+            preparePageLoad();
+            webView.loadUrl("http://127.0.0.1:" + webViewPort + "/?app=pi.coding.app");
+        });
+        LinearLayout.LayoutParams codingLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, dp(48));
+        codingLp.leftMargin = dp(10);
+        loadingActions.addView(coding, codingLp);
+        loadingBox.addView(loadingActions);
         loadingLayer.addView(loadingBox);
         loadingBox.setAlpha(0f);
         loadingBox.setScaleX(0.94f);
@@ -1096,7 +1128,7 @@ public class MainActivity extends Activity {
         retryLp.topMargin = dp(18);
         box.addView(failureRetryButton, retryLp);
 
-        failureCopyButton = makeButton("复制诊断报告", COLOR_SOFT, COLOR_ACCENT);
+        failureCopyButton = makeButton("复制日志", COLOR_SOFT, COLOR_ACCENT);
         failureCopyButton.setOnClickListener(v -> copyDiagnosticReport());
         LinearLayout.LayoutParams copyLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, dp(48));
@@ -1124,14 +1156,14 @@ public class MainActivity extends Activity {
 
     private void copyDiagnosticReport() {
         try {
-            String report = DiagnosticReport.build(runtime.getStatus());
+            String report = runtime.startupLog.report() + "\n\n" + DiagnosticReport.build(runtime.getStatus());
             ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
             if (cm == null) {
                 Toast.makeText(this, "无法访问剪贴板", Toast.LENGTH_SHORT).show();
                 return;
             }
-            cm.setPrimaryClip(ClipData.newPlainText("Roam 诊断", report));
-            Toast.makeText(this, "诊断报告已复制", Toast.LENGTH_SHORT).show();
+            cm.setPrimaryClip(ClipData.newPlainText("Roam 启动日志", report));
+            Toast.makeText(this, "启动日志已复制", Toast.LENGTH_SHORT).show();
         } catch (Throwable ignored) {
             Toast.makeText(this, "复制失败", Toast.LENGTH_SHORT).show();
         }
@@ -1162,7 +1194,8 @@ public class MainActivity extends Activity {
     private void showLoading(StatusSnapshot s) {
         failureLayer.setVisibility(View.GONE);
         loadingLayer.setVisibility(View.VISIBLE);
-        if (webView != null) webView.setVisibility(View.INVISIBLE);
+        if (webView != null) webView.setVisibility(webLoaded ? View.VISIBLE : View.INVISIBLE);
+        if (!webLoaded) loadingActions.setVisibility(View.GONE);
         webShown = false;
         liquidProgress.setActive(true);
         boolean extracting = s.phase == StatusSnapshot.Phase.BOOTING
@@ -1174,6 +1207,8 @@ public class MainActivity extends Activity {
     }
 
     private void showFailure(String title, String detail, String retryLabel, StatusSnapshot s) {
+        pageLoadSeq++;
+        runtime.startupLog.record("failure-screen");
         loadingLayer.setVisibility(View.GONE);
         failureLayer.setVisibility(View.VISIBLE);
         if (webView != null) webView.setVisibility(View.INVISIBLE);
@@ -1187,8 +1222,8 @@ public class MainActivity extends Activity {
         RuntimeDiagnostics diag = s == null || s.diagnostics == null
                 ? RuntimeDiagnostics.initial() : s.diagnostics;
         failureHint.setText(diag.anyRunning()
-                ? "正在收集诊断信息…也可先复制报告"
-                : "可复制诊断报告，发送给开发者排查");
+                ? "正在收集诊断信息…也可先复制日志"
+                : "可复制日志，发送给开发者排查");
         applyCurrentSystemBars();
     }
 
@@ -1262,6 +1297,7 @@ public class MainActivity extends Activity {
         }
 
     private void onRetryPressed() {
+        runtime.startupLog.record("retry");
         StatusSnapshot s = runtime.getStatus();
         pageFailed = false;
         lastWebError = null;
@@ -1430,6 +1466,13 @@ public class MainActivity extends Activity {
         cookies.setAcceptThirdPartyCookies(wv, false);
 
         wv.setWebChromeClient(new WebChromeClient() {
+            @Override public boolean onConsoleMessage(android.webkit.ConsoleMessage message) {
+                if (!webShown && message.messageLevel() == android.webkit.ConsoleMessage.MessageLevel.ERROR) {
+                    runtime.startupLog.record("js-error line=" + message.lineNumber());
+                }
+                return true;
+            }
+
             @Override
             public void onPermissionRequest(android.webkit.PermissionRequest request) {
                 if (request != null) request.deny();
@@ -1492,6 +1535,7 @@ public class MainActivity extends Activity {
 
             @Override
             public void onPageCommitVisible(WebView view, String url) {
+                if (view == webView) runtime.startupLog.record("web-commit");
                 if (view == webView && url != null) {
                     try {
                         if (isPiOrigin(Uri.parse(url))) {
@@ -1512,6 +1556,7 @@ public class MainActivity extends Activity {
                 if (request != null && request.isForMainFrame()) {
                     int code = 0;
                     try { code = error.getErrorCode(); } catch (Throwable ignored) {}
+                    runtime.startupLog.record("web-error code=" + code);
                     showPageFailure("页面加载失败（错误 " + code + "）");
                 }
             }
@@ -1520,6 +1565,7 @@ public class MainActivity extends Activity {
             public void onReceivedHttpError(WebView view, WebResourceRequest request, WebResourceResponse response) {
                 if (request != null && request.isForMainFrame() && response != null
                         && response.getStatusCode() >= 400) {
+                    runtime.startupLog.record("web-http-error code=" + response.getStatusCode());
                     showPageFailure("页面返回 HTTP " + response.getStatusCode());
                 }
             }
@@ -1537,6 +1583,8 @@ public class MainActivity extends Activity {
                 webLoaded = false;
                 webPageReady = false;
                 webShown = false;
+                runtime.startupLog.record("renderer-gone");
+                pageLoadSeq++;
                 renderFailureCount++;
                 if (renderFailureCount <= 2) {
                     main.postDelayed(() -> {
@@ -1661,6 +1709,8 @@ public class MainActivity extends Activity {
     }
 
     private void handlePageFinished(WebView view, String url) {
+        if (view != webView || pageFailed || !webLoaded || url == null) return;
+        runtime.startupLog.record("web-finished");
         Uri uri = Uri.parse(url);
         if (!isPiOrigin(uri)) return;
         applySafeAreaToPage();
@@ -1707,6 +1757,8 @@ public class MainActivity extends Activity {
                         long startedAt = runtime.getStatus().startedAtMs;
                         if (owner != null && ownerLinkTriedStartedAt != startedAt) {
                             ownerLinkTriedStartedAt = startedAt;
+                            runtime.startupLog.record("sign-in-redirect");
+                            preparePageLoad();
                             view.loadUrl(owner);
                             return;
                         }
@@ -1717,8 +1769,52 @@ public class MainActivity extends Activity {
                 }));
     }
 
+    private void preparePageLoad() {
+        int seq = ++pageLoadSeq;
+        webPageReady = false;
+        loadingActions.setVisibility(View.GONE);
+        showLoading(runtime.getStatus());
+        main.postDelayed(() -> {
+            if (seq != pageLoadSeq || !webLoaded || webShown || pageFailed || webView == null) return;
+            runtime.startupLog.record("web-wait-5s");
+            loadingActions.setVisibility(View.VISIBLE);
+        }, 5000);
+    }
+
+    // onPageFinished only means the document loaded. Keep the native controls
+    // usable while React waits for the workspace and desktop state.
     private void finishWebPageLoad(WebView view) {
-        if (view != webView) return;
+        if (view != webView || pageFailed || !webLoaded) return;
+        if (webShown) {
+            revealPage(view);
+            return;
+        }
+        observeFirstPage(view, pageLoadSeq, nowUptime());
+    }
+
+    private void observeFirstPage(WebView view, int seq, long since) {
+        if (seq != pageLoadSeq || view != webView || !webLoaded || webShown || pageFailed) return;
+        view.evaluateJavascript(PiScripts.startupStageJs(), result -> {
+            if (seq != pageLoadSeq || view != webView || !webLoaded || webShown || pageFailed) return;
+            int stage;
+            try { stage = Integer.parseInt(result); } catch (NumberFormatException invalid) { stage = 0; }
+            if (stage < 0 || stage >= PAGE_STAGES.length) stage = 0;
+            runtime.startupLog.record(PAGE_STAGES[stage]);
+            long elapsed = nowUptime() - since;
+            // Non-Home routes (login, errors, settings) do not carry a launcher marker.
+            if ((stage >= 5 && stage <= 7) || (stage == 8 && elapsed >= 1000)) {
+                revealPage(view);
+                return;
+            }
+            if (stage == 1) loadingStageText.setText("正在读取桌面列表…");
+            else if (stage == 2) loadingStageText.setText("尚未找到桌面记录");
+            else if (stage == 3 || stage == 4) loadingStageText.setText("正在等待桌面数据…");
+            main.postDelayed(() -> observeFirstPage(view, seq, since), elapsed < 5000 ? 200 : 1000);
+        });
+    }
+
+    private void revealPage(WebView view) {
+        pageLoadSeq++;
         pageFailed = false;
         lastWebError = null;
         renderFailureCount = 0;
@@ -1806,6 +1902,10 @@ public class MainActivity extends Activity {
                     replyProxy.postMessage("{\"id\":" + JsonUtil.escape(id)
                             + ",\"ok\":false,\"error\":\"invalid-icon\"}");
                 }
+            } else if ("copyStartupLog".equals(method)) {
+                if (webView != this.webView || !webShown || !isCurrentPiPage(webView)) return;
+                copyDiagnosticReport();
+                replyProxy.postMessage("{\"id\":" + JsonUtil.escape(id) + ",\"ok\":true}");
             } else if ("getStartupMetricsSettings".equals(method)) {
                 String consent = metricsClient == null ? StartupMetricsClient.CONSENT_UNSET
                         : metricsClient.getConsentState();
@@ -1895,6 +1995,8 @@ public class MainActivity extends Activity {
         lastWebError = null;
         desktopInteractiveReported = false;
         interactiveProbeSeq++;
+        runtime.startupLog.record(useOwner ? "web-load-sign-in" : "web-load-home");
+        preparePageLoad();
         webView.loadUrl(url);
     }
 
@@ -1995,6 +2097,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
+        runtime.startupLog.record("activity-reopen");
         setIntent(intent);
         // singleTask reopen: never reload the WebView or restart a healthy
         // runtime; the foreground service is kept alive and the page stays as-is.
@@ -2066,6 +2169,7 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        pageLoadSeq++;
         if (fileChooserCallback != null) {
             try { fileChooserCallback.onReceiveValue(null); } catch (Throwable ignored) {}
             fileChooserCallback = null;

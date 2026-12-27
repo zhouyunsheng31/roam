@@ -37,7 +37,7 @@ import {
 	SettingsApp,
 	type ThemeColor,
 } from "./contract.ts";
-import { AVATAR_SRC, Launcher, needsStateMigration, reconcilePages } from "./launcher/index.tsx";
+import { Launcher, needsStateMigration, reconcilePages } from "./launcher/index.tsx";
 import type {
 	AiStatus,
 	AvatarId,
@@ -111,25 +111,6 @@ function sameLauncher(a: LauncherState, b: LauncherState): boolean {
 	return true;
 }
 
-const LOADING_LABEL = "正在进入 Roam";
-
-/** Loading page while Pi's workspace and shared desktop state arrive (operit-like calm dark screen). */
-function RoamLoading() {
-	return (
-		<div className={styles.loading} data-roam-loading="">
-			<div className={styles.loadingGlow} aria-hidden="true" />
-			<div className={styles.loadingCard}>
-				<img className={styles.loadingLogo} src={AVATAR_SRC.roam} alt="" />
-				<div className={styles.loadingTitle}>Roam</div>
-				<div className={styles.loadingText}>{LOADING_LABEL}…</div>
-				<div className={styles.loadingBar} aria-hidden="true">
-					<i />
-				</div>
-			</div>
-		</div>
-	);
-}
-
 /** Home, drawn by the home app: the phone desktop (launcher UI) over Pi's shared state and real apps. */
 export function HomeAppView(_props: AppProps) {
 	useChrome(false);
@@ -179,9 +160,8 @@ export function HomeAppView(_props: AppProps) {
 	const observedQueuedRef = useRef<string>("");
 
 
-	// Pi as held by the page's chrome (its id, presence and children: session status for the real AI status).
-	const piHold = useWorkspace(PI_WORKSPACE, ["info", "children"]);
-	const piInfo = piHold.kind === "ready" ? piHold.held.data.info : undefined;
+	// Session rows enrich the status and last-session shortcut; they are not needed to render Home.
+	const piHold = useWorkspace(PI_WORKSPACE, ["children"]);
 	const childRows = piHold.kind === "ready" ? piHold.held.data.children.rows : undefined;
 	// The most recently active session under Pi the current reader can see (Pi-persisted fallback when browser
 	// storage is gone, e.g. an Android cold start on a new dynamic port). Only visible child rows count, so another
@@ -557,14 +537,16 @@ export function HomeAppView(_props: AppProps) {
 		[apps, store, openApp, openProgramming, onAvatarChange, onStateChange, aiStatus],
 	);
 
-	// Loading / unavailable / failed states (never a blank page): a calm loading screen, then Pi's own words.
+	// useThing with no id stays loading indefinitely. Inspect the list itself before the hold.
 	if (piHold.kind === "unavailable") return <NotAvailable />;
 	if (piHold.kind === "failed") return <ErrorLine text={piHold.error} />;
-	if (piHold.kind !== "ready") return <RoamLoading />;
-	if (piInfo === undefined) return <RoamLoading />;
+	if (listed.kind === "unavailable") return <NotAvailable />;
+	if (listed.kind === "failed") return <ErrorLine text={listed.error} />;
+	if (listed.kind !== "ready") return <span hidden data-roam-home-wait="list" />;
+	if (listedRow === undefined) return <span hidden data-roam-home-wait="missing" />;
 	if (stateHold.kind === "unavailable") return <NotAvailable />;
 	if (stateHold.kind === "failed") return <ErrorLine text={stateHold.error} />;
-	if (state === undefined) return <RoamLoading />;
+	if (state === undefined) return <span hidden data-roam-home-wait="state" />;
 
 	return (
 		<div className={styles.root} data-roam-home-app="">

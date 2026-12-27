@@ -25,6 +25,7 @@ javac -encoding UTF-8 -d "$CLASSES" \
   "$ROOT/src/app/roam/pocket/HardlinkProbe.java" \
   "$ROOT/src/app/roam/pocket/Link2SymlinkPolicy.java" \
   "$ROOT/src/app/roam/pocket/MiniJson.java" \
+  "$ROOT/src/app/roam/pocket/StartupLog.java" \
   "$ROOT/src/app/roam/pocket/PiScripts.java" \
   "$ROOT/src/app/roam/pocket/LocalWebScripts.java" \
   "$ROOT/src/app/roam/pocket/MetricsPromptPosition.java" \

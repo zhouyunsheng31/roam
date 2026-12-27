@@ -32,7 +32,14 @@ preflight = read("tools/preflight_overlay.sh")
 require("ensureInstantView" not in main_activity and "instant-start" not in build
         and "assets/instant" not in build and "INSTANT_UI" not in preflight,
         "no bundled instant launcher or second startup WebView")
-finish = main_activity.split("private void finishWebPageLoad", 1)[1].split("private void", 1)[0]
+home = read("../native-home/overlay-src/plugins/home/home-app.tsx")
+require("RoamLoading" not in home and "data-roam-home-wait" in home,
+        "Home reports pending data without a second splash")
+loading = main_activity.split("private View buildLoadingLayer", 1)[1].split("private View buildFailureLayer", 1)[0]
+require('makeButton("复制日志"' in loading and 'copyDiagnosticReport()' in loading
+        and 'startupLog.report()' in main_activity and 'observeFirstPage(view,' in main_activity,
+        "native splash can copy the startup timeline before the page is ready")
+finish = main_activity.split("private void revealPage", 1)[1].split("private void", 1)[0]
 require("showWeb();" in finish and finish.index("showWeb();") < finish.index("beginDesktopProbe();")
         and "handoff" not in finish, "show Pi before probing interactivity")
 

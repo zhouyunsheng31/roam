@@ -20,9 +20,8 @@ Node.js 26.15.1 + Pi Roam 1.12.0 原生 Home/Coding 补丁）与原生 Android �
 | `web-app-plugin/` | 独立安装的 Pi Roam 插件 `roam.webapps@0.1.0`：多本机 Web 服务独立回环 origin/Cookie 隔离 |
 
 > **状态说明**：0.2.4 为下一版源码，预发布/正式包以 [Releases](https://github.com/zhouyunsheng31/roam/releases)
-> 为准。0.2.4 是 Android 应用层修复，Linux payload 可直接复用 0.2.3 已验证的同一份原始归档
-> （`android/dist/payload-0.2.3/`，`payloadVersion` 仍为 `roam-pocket-0.2.3-…`），无需重新构建 Linux
-> 环境。公开源码树不包含签名密钥、预编译 APK、构建缓存/日志、内部记录/截图或用户数据。自行构建的
+> 为准。此版本的启动界面同时修改了 Android 和 Pi Home，需重建 Linux payload。
+> 公开源码树不包含签名密钥、预编译 APK、构建缓存/日志、内部记录/截图或用户数据。自行构建的
 > APK 会生成独立的本地测试签名；与 Releases 包签名不同，Android 会拒绝覆盖安装（需卸载后重装，
 > 会清空应用数据）。仓库不索要、不接收也不分发任何私有签名密钥。
 
@@ -56,15 +55,12 @@ cd ../android
 
 - 公开构建默认把 `assets/build-meta.json` 的 `channel` 写为 `public`（首次启动显示非模态匿名启动耗时
   同意卡片）；调试用途可设 `ROAM_BUILD_CHANNEL=internal`。
-- 0.2.4 可复用 0.2.3 已验证的 Linux payload（仅应用层变化）：在 `android/` 下执行
-  `ROAM_SKIP_PAYLOAD=1 ROAM_PAYLOAD_DIR="$PWD/dist/payload-0.2.3" ./build.sh`；不新增依赖，
-  打包出的 APK 内 `payloadVersion` 仍为 `roam-pocket-0.2.3-…`。
+- 本次构建不要设置 `ROAM_SKIP_PAYLOAD=1`，旧 payload 不含新的桌面等待标记和设置入口。
 - 主要产物：
   - `native-home/runtime/pi-roam-1.12.0/`（完整 Pi Roam 1.12.0 + overlay + 依赖）
   - `native-home/dist/pi-roam-overlay/`（37 文件）、`native-home/dist/manifest.json`、
     `native-home/dist/apply.sh`
-  - `android/dist/payload-0.2.3/roam-linux-arm64.tar.gz` 与 `payload-manifest.json`（0.2.4 可直接复用；
-    默认重新打包时为 `payload-0.2.4/`）
+  - `android/dist/payload-0.2.4/roam-linux-arm64.tar.gz` 与 `payload-manifest.json`
   - `android/dist/Roam-0.2.4.apk`、`SHA256SUMS-0.2.4`、`build-info-0.2.4.txt`、
     `verification-0.2.4.txt`
 - 构建脚本默认把下载缓存放在 `.cache/`、测试签名密钥放在 `android/.signing/`，两者均被 `.gitignore`
@@ -108,7 +104,7 @@ cd agent && NODE26=/path/to/node-v26.15.1/bin/node node scripts/regression.mjs
 
 ## 功能与实现要点（0.2.3 / 0.2.4）
 
-- **Android 启动**：通过原生加载页显示启动进度。服务就绪后直接显示真实 Pi Home，交互探测只用于计时，不再等待双桌面交接。页面加载失败时可重试或复制诊断。
+- **Android 启动**：通过原生加载页显示启动进度。服务就绪后直接显示真实 Pi Home，交互探测只用于计时，不再等待双桌面交接。启动页和失败页均可复制日志；进入后可从「设置 → 自动上报启动耗时」复制，不要求开启上报。
   系统回收后可恢复前台服务；升级时仅在更新前的就绪心跳仍有效时尝试恢复。主动停止后不自动启动。
 - **Native Home**：单一手机桌面、海岸/纸面/午夜/本地壁纸（原色不压暗）、三款二次元头像、4×4 稀疏
   拖拽页、Dock 整窗上滑打开真实 Coding、设置逐级返回并保留会话草稿；无阴影/模糊/主题切换。
