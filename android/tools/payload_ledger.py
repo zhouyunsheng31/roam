@@ -690,7 +690,7 @@ def cmd_record(args):
         validate_fast23_manifest_obj(fm23, base23, "staging")
         worker23 = f23.get("worker") or {}
         if worker23.get("skipped") is not False:
-            die("apply-opt23 worker facets prewarm was skipped (required for formal 0.2.3 builds)")
+            die("apply-opt23 worker facets prewarm was skipped (required for formal 0.2.3+ builds)")
         expected_workers = worker23.get("expectedWorkers")
         added = worker23.get("added")
         if not isinstance(expected_workers, int) or expected_workers <= 0:
@@ -921,7 +921,7 @@ def validate_apply_opt(m, final_map, require_prewarm):
     """Validate manifest.applyOpt; returns (applyOpt metadata, {path: file entry} for base cache + facet-opt)."""
     ao = m.get("applyOpt")
     pv = str(m.get("payloadVersion", ""))
-    require_apply = bool(require_prewarm and (pv.startswith("roam-pocket-0.2.2-") or pv.startswith("roam-pocket-0.2.3-")))
+    require_apply = bool(require_prewarm and (pv.startswith("roam-pocket-0.2.2-") or pv.startswith("roam-pocket-0.2.3-") or pv.startswith("roam-pocket-0.2.4-")))
     if ao is None:
         if require_apply:
             die("manifest is missing the 0.2.2+ applyOpt ledger (prebuilt base cache + facet-opt)")
@@ -1008,16 +1008,16 @@ def validate_apply_opt23(m, final_map, require_prewarm, cache_map, apply_files):
     """Validate manifest.applyOpt23 (boot-023 fast23); returns (spec, {path: file entry}) excluding main.js."""
     a23 = m.get("applyOpt23")
     pv = str(m.get("payloadVersion", ""))
-    require_23 = bool(require_prewarm and pv.startswith("roam-pocket-0.2.3-"))
+    require_23 = bool(require_prewarm and (pv.startswith("roam-pocket-0.2.3-") or pv.startswith("roam-pocket-0.2.4-")))
     if a23 is None:
         if require_23:
-            die("manifest is missing the 0.2.3 applyOpt23 ledger (boot-023 fast23)")
+            die("manifest is missing the 0.2.3+ applyOpt23 ledger (boot-023 fast23)")
         return None, {}
     if not isinstance(a23, dict):
         die("manifest applyOpt23 is not an object")
     if a23.get("applied") is not True:
         if require_23:
-            die("applyOpt23.applied is false (0.2.3 requires boot-023 fast23)")
+            die("applyOpt23.applied is false (0.2.3+ requires boot-023 fast23)")
         return a23, {}
     if len(str(a23.get("scriptSha256", ""))) != 64:
         die("applyOpt23 scriptSha256 missing")
@@ -1043,7 +1043,7 @@ def validate_apply_opt23(m, final_map, require_prewarm, cache_map, apply_files):
     if not isinstance(worker, dict):
         die("applyOpt23 worker is not an object")
     if worker.get("skipped") is not False:
-        die("applyOpt23 worker.skipped must be false for 0.2.3")
+        die("applyOpt23 worker.skipped must be false for 0.2.3+")
     expected = worker.get("expectedWorkers")
     added = worker.get("added")
     if not isinstance(expected, int) or expected <= 0:
@@ -1262,7 +1262,7 @@ def validate_manifest_structure(m, require_prewarm):
     rlist = m.get("restoredBaseFiles")
     pv = str(m.get("payloadVersion", ""))
     if rlist is None:
-        if require_prewarm and (pv.startswith("roam-pocket-0.2.2-") or pv.startswith("roam-pocket-0.2.3-")):
+        if require_prewarm and (pv.startswith("roam-pocket-0.2.2-") or pv.startswith("roam-pocket-0.2.3-") or pv.startswith("roam-pocket-0.2.4-")):
             die("manifest is missing the 0.2.2+ restoredBaseFiles ledger")
     else:
         if not isinstance(rlist, list) or len(rlist) > 2000:
@@ -1656,7 +1656,7 @@ def get_extra_names(need_extra, got_extra):
 
 def auto_require(manifest, flag):
     pv = str(manifest.get("payloadVersion", ""))
-    return bool(flag or pv.startswith("roam-pocket-0.2.1-") or pv.startswith("roam-pocket-0.2.2-") or pv.startswith("roam-pocket-0.2.3-"))
+    return bool(flag or pv.startswith("roam-pocket-0.2.1-") or pv.startswith("roam-pocket-0.2.2-") or pv.startswith("roam-pocket-0.2.3-") or pv.startswith("roam-pocket-0.2.4-"))
 
 
 def cmd_verify(args):

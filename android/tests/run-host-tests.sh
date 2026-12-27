@@ -28,6 +28,7 @@ javac -encoding UTF-8 -d "$CLASSES" \
   "$ROOT/src/app/roam/pocket/InstantFingerprint.java" \
   "$ROOT/src/app/roam/pocket/InstantStateStore.java" \
   "$ROOT/src/app/roam/pocket/InstantHandoff.java" \
+  "$ROOT/src/app/roam/pocket/LaunchRecovery.java" \
   "$ROOT/src/app/roam/pocket/InstantPage.java" \
   "$ROOT/src/app/roam/pocket/InstantScripts.java" \
   "$ROOT/src/app/roam/pocket/LocalWebScripts.java" \
@@ -35,7 +36,8 @@ javac -encoding UTF-8 -d "$CLASSES" \
   "$ROOT/src/app/roam/pocket/PiDbSeedReader.java" \
   "$ROOT/src/app/roam/pocket/StartupMetricsClient.java" \
   "$ROOT/tests/RunHostTests.java"
-ROAM_VERSION="${ROAM_VERSION:-0.2.3}"
+ROAM_VERSION="${ROAM_VERSION:-0.2.4}"
+python3 "$ROOT/tests/check-024-meta.py" "$ROOT"
 PAYLOAD_GZ="${ROAM_PAYLOAD_GZ:-$ROOT/dist/payload-${ROAM_VERSION}/roam-linux-arm64.tar.gz}"
 PAYLOAD_MANIFEST="$(dirname "$PAYLOAD_GZ")/payload-manifest.json"
 export ROAM_EXPECT_SESSION_FRAME_SHA=""

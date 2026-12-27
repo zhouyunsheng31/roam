@@ -131,8 +131,8 @@ public final class InstantScripts {
     public static String promptYieldOnJs() {
         return "(function(){try{"
                 + "if(window.__roamPromptYieldFn)document.removeEventListener('pointerdown',window.__roamPromptYieldFn,true);"
-                + "window.__roamPromptYieldFn=function(){try{if(window.RoamInstantNative&&window.RoamInstantNative.postMessage){"
-                + "window.RoamInstantNative.postMessage(JSON.stringify({method:'promptYield',params:{}}));}}catch(e){}};"
+                + "window.__roamPromptYieldFn=function(){try{if(window.__RoamInstantNative&&window.__RoamInstantNative.postMessage){"
+                + "window.__RoamInstantNative.postMessage(JSON.stringify({method:'promptYield',params:{}}));}}catch(e){}};"
                 + "document.addEventListener('pointerdown',window.__roamPromptYieldFn,true);"
                 + "}catch(e){}})()";
     }

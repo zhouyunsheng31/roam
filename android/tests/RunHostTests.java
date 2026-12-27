@@ -10,6 +10,7 @@ import app.roam.pocket.InstantPage;
 import app.roam.pocket.InstantScripts;
 import app.roam.pocket.InstantStateStore;
 import app.roam.pocket.JsonUtil;
+import app.roam.pocket.LaunchRecovery;
 import app.roam.pocket.LocalWebScripts;
 import app.roam.pocket.MetricsPromptPosition;
 import app.roam.pocket.MiniJson;
@@ -92,6 +93,7 @@ public final class RunHostTests {
         testUpgradeSafetyRegressions(work);
         testFileChooserPolicy();
         testInstantDesktop(work);
+        testLaunchRecovery();
         testJsSyntax(work);
         testMetricsPromptPosition();
         testPiDbSeedReader(work);
@@ -1919,6 +1921,177 @@ public final class RunHostTests {
                 "minor: rollback leaves no new authoritative state claiming the new payload");
     }
 
+    private static void testLaunchRecovery() {
+        // 0.2.4: instantReady timeout is diagnostic only; desktop stays usable and late ready recovers.
+        LaunchRecovery r = new LaunchRecovery();
+        check(r.isDesktopOperable(), "recovery: local desktop usable before instantReady signal");
+        check(r.onInstantTimeout(3500), "recovery: first instant timeout recorded");
+        check(!r.onInstantTimeout(3600), "recovery: duplicate instant timeout ignored");
+        check(r.isInstantTimedOut() && !r.isInstantReady() && !r.isInstantHardFailed(),
+                "recovery: instant timeout neither fakes ready nor marks failure");
+        check(r.isDesktopOperable(), "recovery: desktop remains operable after 3.5s timeout");
+        check(r.onInstantReady(4200), "recovery: late instantReady after timeout is accepted");
+        check(r.isInstantReady() && !r.isInstantTimedOut() && !r.isInstantHardFailed(),
+                "recovery: late instantReady reaches normal ready state");
+        r.onInstantReload(5000L);
+        check(!r.isInstantReady() && !r.isInstantTimedOut() && !r.isInstantHardFailed(),
+                "recovery: instant page reload clears prior ready/timeout state");
+        check(r.onInstantTimeout(8500L) && r.isDesktopOperable(),
+                "recovery: reloaded instant page can time out again without killing desktop");
+        LaunchRecovery rf = new LaunchRecovery();
+        rf.onInstantHardFailure();
+        check(!rf.isDesktopOperable() && !rf.onInstantReady(5000) && !rf.onInstantTimeout(6000),
+                "recovery: real instant failure still uses legacy fallback and rejects late ready");
+
+        // Blocking regression: real host navigation took 14s+ (validtavern-serial).
+        // 8s+ slow load must NOT auto-reload or count as failure; only one non-blocking retry hint.
+        LaunchRecovery slow = new LaunchRecovery();
+        slow.onPiLoadStarted(0L);
+        check(slow.evaluatePi(7999L, true, true, false, true, true, false, false, false).action
+                        == LaunchRecovery.Action.NONE,
+                "recovery: 14s-style slow Pi load waits before soft threshold");
+        LaunchRecovery.Decision slowHint = slow.evaluatePi(
+                8000L, true, true, false, true, true, false, false, false);
+        check(slowHint.action == LaunchRecovery.Action.SHOW_RETRY_HINT
+                        && slow.getPiAutoReloads() == 0
+                        && !slow.isPiFailureReported() && slow.isRetryHintShown(),
+                "recovery: slow Pi load offers one non-blocking retry hint without reload/failure");
+        check(slow.evaluatePi(14000L, true, true, false, true, true, false, false, false).action
+                        == LaunchRecovery.Action.NONE
+                        && slow.getPiAutoReloads() == 0 && !slow.isPiFailureReported(),
+                "recovery: 14s slow Pi load is not auto-reloaded or counted failed");
+        check(slow.evaluatePi(30000L, true, true, false, true, true, false, false, false).action
+                        == LaunchRecovery.Action.NONE
+                        && slow.getPiAutoReloads() == 0,
+                "recovery: slow Pi load keeps waiting for late readiness without repeat reload/hint");
+        slow.onPiPageLoaded(14000L);
+        check(slow.evaluatePi(14001L, true, true, false, true, true, true, false, false).action
+                        == LaunchRecovery.Action.NONE,
+                "recovery: late Pi page finish after 14s keeps normal ready path");
+        check(slow.onPiHomeObserved(15000L, true) && !slow.isRetryHintShown()
+                        && slow.getPiAutoReloads() == 0 && !slow.isPiFailureReported(),
+                "recovery: late Pi Home ready clears retry hint without failure accounting");
+
+        // Slow Home render after page finish also only shows one hint, never reloads.
+        LaunchRecovery slowHome = new LaunchRecovery();
+        slowHome.onPiLoadStarted(0L);
+        slowHome.onPiPageLoaded(1000L);
+        check(slowHome.evaluatePi(8999L, true, true, false, true, true, true, false, false).action
+                        == LaunchRecovery.Action.NONE,
+                "recovery: slow Pi Home waits before soft threshold");
+        check(slowHome.evaluatePi(9000L, true, true, false, true, true, true, false, false).action
+                        == LaunchRecovery.Action.SHOW_RETRY_HINT
+                        && slowHome.getPiAutoReloads() == 0,
+                "recovery: slow Pi Home shows retry hint without auto reload");
+        check(slowHome.evaluatePi(24000L, true, true, false, true, true, true, false, false).action
+                        == LaunchRecovery.Action.NONE && slowHome.getPiAutoReloads() == 0
+                        && !slowHome.isPiFailureReported(),
+                "recovery: slow Pi Home keeps waiting and never reports failure");
+        check(slowHome.onPiHomeObserved(25000L, true) && !slowHome.isRetryHintShown(),
+                "recovery: late Pi Home clears slow hint and stays healthy");
+
+        // Entered coding/settings/app after handoff: missing Home markers or slow state
+        // must never timer-reload or wrongly fall back to the local desktop.
+        LaunchRecovery coding = new LaunchRecovery();
+        coding.onPiLoadStarted(0L);
+        coding.onPiPageLoaded(100L);
+        check(coding.evaluatePi(500L, true, true, true, true, true, true, false, false).action
+                        == LaunchRecovery.Action.NONE,
+                "recovery: handed-off coding/settings without Home markers stays put");
+        check(coding.evaluatePi(60000L, true, true, true, true, true, false, false, false).action
+                        == LaunchRecovery.Action.NONE,
+                "recovery: handed-off app while Pi page state is slow is not fallen back/reloaded");
+        check(coding.evaluatePi(60000L, true, true, true, true, false, false, false, false).action
+                        == LaunchRecovery.Action.NONE,
+                "recovery: handed-off app never timer-reloads on webLoaded=false");
+        check(coding.evaluatePi(60000L, true, true, true, true, true, true, true, false).action
+                        == LaunchRecovery.Action.FALLBACK_TO_INSTANT,
+                "recovery: real page failure after handoff still reveals local desktop");
+        LaunchRecovery crashedAfter = new LaunchRecovery();
+        crashedAfter.onPiPageLoaded(0L);
+        crashedAfter.onPiRendererGone(1000L);
+        check(crashedAfter.evaluatePi(1100L, true, true, true, false, false, false, false, false).action
+                        == LaunchRecovery.Action.FALLBACK_TO_INSTANT,
+                "recovery: real renderer crash after handoff reveals local desktop");
+
+        // Real page errors recover with bounded backoff; failure notice appears once.
+        LaunchRecovery f = new LaunchRecovery();
+        f.onPiLoadStarted(0L);
+        f.onPiPageFailed(1000L);
+        check(f.evaluatePi(2000L, true, true, false, true, false, false, true, false).action
+                        == LaunchRecovery.Action.NONE,
+                "recovery: real Pi page failure respects retry backoff");
+        check(f.evaluatePi(2200L, true, true, false, true, false, false, true, false).action
+                        == LaunchRecovery.Action.RELOAD_PI_PAGE && f.getPiAutoReloads() == 1,
+                "recovery: real Pi page failure reloads after backoff (attempt 1)");
+        f.onPiLoadStarted(2200L);
+        f.onPiPageFailed(3000L);
+        check(f.evaluatePi(5399L, true, true, false, true, false, false, true, false).action
+                        == LaunchRecovery.Action.NONE,
+                "recovery: second real failure waits exponential backoff");
+        check(f.evaluatePi(5400L, true, true, false, true, false, false, true, false).action
+                        == LaunchRecovery.Action.RELOAD_PI_PAGE && f.getPiAutoReloads() == 2,
+                "recovery: second real failure reloads after backoff (attempt 2)");
+        f.onPiLoadStarted(5400L);
+        f.onPiPageFailed(6000L);
+        LaunchRecovery.Decision fReport = f.evaluatePi(10800L, true, true, false, true, false, false, true, false);
+        check(fReport.action == LaunchRecovery.Action.REPORT_PI_FAILURE && f.isPiFailureReported(),
+                "recovery: exhausted real failure retries report non-blocking failure once");
+        check(f.evaluatePi(10900L, true, true, false, true, false, false, true, false).action
+                        == LaunchRecovery.Action.NONE,
+                "recovery: real Pi failure notice is not repeated every tick");
+        f.resetPiForManualRetry(12000L);
+        check(f.getPiAutoReloads() == 0 && !f.isPiFailureReported() && !f.isRetryHintShown()
+                        && f.getPiNextRetryAt() == 12000L,
+                "recovery: manual retry resets auto reload budget, failure/hint state");
+        check(f.evaluatePi(12000L, true, true, false, true, false, false, true, false).action
+                        == LaunchRecovery.Action.RELOAD_PI_PAGE,
+                "recovery: manual retry reloads immediately");
+
+        // Renderer crash before handoff recreates WebView with backoff; healthy Home resets budget.
+        LaunchRecovery g = new LaunchRecovery();
+        g.onPiRendererGone(1000L);
+        check(g.evaluatePi(1500L, true, true, false, false, false, false, false, false).action
+                        == LaunchRecovery.Action.NONE,
+                "recovery: renderer crash respects retry backoff");
+        check(g.evaluatePi(2200L, true, true, false, false, false, false, false, false).action
+                        == LaunchRecovery.Action.RECREATE_AND_RELOAD,
+                "recovery: renderer crash recreates and reloads Pi WebView");
+        check(g.hasUnresolvedPiFailure() && !g.isRetryHintShown(),
+                "recovery: renderer crash is tracked as real failure, not slow hint");
+        check(g.evaluatePi(99999L, false, true, false, false, false, false, false, false).action
+                        == LaunchRecovery.Action.NONE,
+                "recovery: runtime not READY performs no Pi page recovery action");
+
+        // Healthy Home ready resets auto-reload budget and clears any failure notice state.
+        LaunchRecovery reset = new LaunchRecovery();
+        reset.onPiLoadStarted(0L);
+        reset.onPiPageFailed(1000L);
+        reset.evaluatePi(2200L, true, true, false, true, false, false, true, false);
+        reset.onPiLoadStarted(2200L);
+        reset.onPiPageLoaded(2300L);
+        check(reset.onPiHomeObserved(3000L, true) && reset.getPiAutoReloads() == 0
+                        && !reset.isPiFailureReported() && !reset.hasUnresolvedPiFailure(),
+                "recovery: real Pi Home ready resets failure/reload budget");
+        check(reset.evaluatePi(99999L, true, true, false, true, true, true, false, true).action
+                        == LaunchRecovery.Action.NONE,
+                "recovery: healthy Pi Home needs no recovery action");
+
+        // Manual cancel of a pending open clears coding wait and never executes that action.
+        InstantHandoff cancelled = new InstantHandoff();
+        cancelled.instantReady = true;
+        cancelled.instantIdle = false; // avoid unrelated auto desktop handoff in this check
+        cancelled.requestOpen("coding", "pi.coding.app", 1000L);
+        check("coding".equals(cancelled.pendingKind) && cancelled.codingWaiting,
+                "cancel: pending coding open records action wait");
+        check(cancelled.cancelPending() && cancelled.pendingKind == null && !cancelled.codingWaiting,
+                "cancel: manual cancel clears pending open and coding wait");
+        check(!cancelled.cancelPending() && cancelled.takePendingAction() == null,
+                "cancel: repeated cancel is harmless and no action executes later");
+        check(!cancelled.shouldHandoff(4000L, null),
+                "cancel: canceled pending open does not force handoff");
+    }
+
     private static String tInstantPagesJson(int pages, boolean withApps) {
         StringBuilder sb = new StringBuilder("[");
         for (int p = 0; p < pages; p++) {
@@ -2157,6 +2330,10 @@ public final class RunHostTests {
                 "corrupt snapshot file ignored -> fresh default");
 
         // ---- InstantPage helpers ----
+        check("__RoamInstantNative".equals(InstantPage.BRIDGE_OBJECT),
+                "InstantPage bridge object name matches bundled instant UI");
+        check(InstantScripts.promptYieldOnJs().contains("__RoamInstantNative"),
+                "InstantScripts promptYield uses __RoamInstantNative bridge object");
         String html = "<html><head></head><body><!--ROAM_INSTANT_BOOT_SLOT--><script>main()</script></body></html>";
         String bootPayload = "{\"a\":\"</script><template></template>&\"}";
         String injected = InstantPage.injectBoot(html, bootPayload);

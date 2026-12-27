@@ -12,7 +12,7 @@
 #                        (with a real node_modules directory); default:
 #                        ../native-home/runtime if present, else the local install
 #   ROAM_DL              download/cache directory (default: android/.cache/dl); external value is read-only
-#   ROAM_PAYLOAD_DIR     output directory (default: dist/payload-${ROAM_VERSION:-0.2.3})
+#   ROAM_PAYLOAD_DIR     output directory (default: dist/payload-${ROAM_VERSION:-0.2.4})
 #   ROAM_SKIP_PAYLOAD=1  reuse existing outputs in ROAM_PAYLOAD_DIR if present
 set -euo pipefail
 
@@ -21,7 +21,7 @@ DL="${ROAM_DL:-$ROOT/.cache/dl}"
 EXTERNAL_DL=0
 if [ -n "${ROAM_DL:-}" ] && [ "$DL" != "$ROOT/.cache/dl" ]; then EXTERNAL_DL=1; fi
 STAGE="$ROOT/.cache/payload-stage"
-VERSION_NAME="${ROAM_VERSION:-0.2.3}"
+VERSION_NAME="${ROAM_VERSION:-0.2.4}"
 OUT="${ROAM_PAYLOAD_DIR:-$ROOT/dist/payload-${VERSION_NAME}}"
 TMP_OUT="$ROOT/.cache/payload-out"
 

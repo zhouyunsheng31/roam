@@ -9,7 +9,8 @@
 #         dist/build-info-<version>.txt, dist/SHA256SUMS-<version>, dist/payload/*
 # Optional env:
 #   ROAM_VERSION_NAME / ROAM_VERSION_CODE
-#   ROAM_SKIP_PAYLOAD=1        reuse dist/payload if present
+#   ROAM_SKIP_PAYLOAD=1        reuse existing payload (set ROAM_PAYLOAD_DIR to reuse an older verified payload)
+#   ROAM_PAYLOAD_DIR=...       payload directory to build/reuse (default: dist/payload-${VERSION_NAME})
 #   ROAM_EXTRA_PLUGINS=...     colon-separated plugin folders passed to build_payload.sh
 #   ROAM_SIGNING_DIR=...       default: <project>/.signing (local test key only)
 #   ROAM_TOOLS=...             build-tools/platform cache dir (default: <project>/.cache/tools)
@@ -22,8 +23,8 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-VERSION_NAME="${ROAM_VERSION_NAME:-0.2.3}"
-VERSION_CODE="${ROAM_VERSION_CODE:-6}"
+VERSION_NAME="${ROAM_VERSION_NAME:-0.2.4}"
+VERSION_CODE="${ROAM_VERSION_CODE:-7}"
 BUILD_CHANNEL="${ROAM_BUILD_CHANNEL:-public}"
 PACKAGE="app.roam.pocket"
 KEY_ALIAS="roam-pocket-test"
@@ -270,11 +271,14 @@ ROAM_TOOLS="$TOOLS" ROAM_VERSION_NAME="$VERSION_NAME" ROAM_VERSION_CODE="$VERSIO
   "$ROOT/verify.sh" "$OUT_APK" | tee "$VERIFY_FILE"
 
 SHA="$(sha256sum "$OUT_APK" | awk '{print $1}')"
+PAYLOAD_LINE=""
+if [ -f "$PAYLOAD_DIR/roam-linux-arm64.tar.gz" ]; then
+  PAYLOAD_LINE="$(sha256sum "$PAYLOAD_DIR/roam-linux-arm64.tar.gz" | awk '{print $1}')  $(basename "$PAYLOAD_DIR")/roam-linux-arm64.tar.gz"
+fi
 ( cd "$DIST" && {
   sha256sum "Roam-${VERSION_NAME}.apk" > "SHA256SUMS-${VERSION_NAME}"
-  if [ -f "$PAYLOAD_DIR/roam-linux-arm64.tar.gz" ]; then
-    printf '%s  payload-%s/roam-linux-arm64.tar.gz\n' \
-      "$(sha256sum "$PAYLOAD_DIR/roam-linux-arm64.tar.gz" | awk '{print $1}')" "$VERSION_NAME" >> "SHA256SUMS-${VERSION_NAME}"
+  if [ -n "$PAYLOAD_LINE" ]; then
+    printf '%s\n' "$PAYLOAD_LINE" >> "SHA256SUMS-${VERSION_NAME}"
   fi
 } )
 PAYLOAD_SHA="$(sha256sum "$PAYLOAD_DIR/roam-linux-arm64.tar.gz" | awk '{print $1}')"

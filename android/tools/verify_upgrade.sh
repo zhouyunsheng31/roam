@@ -9,8 +9,8 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-OLD_APK="${1:-$ROOT/dist/Roam-0.2.2.apk}"
-NEW_APK="${2:-$ROOT/dist/Roam-0.2.3.apk}"
+OLD_APK="${1:-$ROOT/dist/Roam-0.2.3.apk}"
+NEW_APK="${2:-$ROOT/dist/Roam-0.2.4.apk}"
 TOOLS="${ROAM_TOOLS:-$ROOT/.cache/tools}"
 BUILD_TOOLS="$TOOLS/build-tools"
 AAPT2="$BUILD_TOOLS/aapt2"
@@ -76,7 +76,7 @@ if [ -n "$OLD_PAYLOAD" ] && [ "$OLD_PAYLOAD" = "$NEW_PAYLOAD" ]; then
     ok "same payload archive (existing rootfs/extras reused; files/home preserved)"
   fi
 else
-  ok "payload changed ($OLD_PAYLOAD -> $NEW_PAYLOAD); 0.2.3 targeted piUpdate updates only Pi-owned components (incl. new base cache), old rootfs + files/home preserved"
+  ok "payload changed ($OLD_PAYLOAD -> $NEW_PAYLOAD); 0.2.3+ targeted piUpdate updates only Pi-owned components (incl. new base cache), old rootfs + files/home preserved"
 fi
 NEW_PAYLOAD_DATA_SHA="$(unzip -p "$NEW_APK" assets/payload/roam-linux-arm64.tar.gz | sha256sum | awk '{print $1}')"
 [ "$NEW_PAYLOAD_DATA_SHA" = "$NEW_PAYLOAD" ] && ok "new APK payload bytes match its manifest archiveSha256" || bad "new APK payload bytes differ from manifest"
@@ -92,7 +92,7 @@ if not isinstance(hot,dict) or not hot.get('applied'):
     raise SystemExit(1)
 pv=str(m.get('payloadVersion',''))
 ao=m.get('applyOpt') or {}
-if pv.startswith('roam-pocket-0.2.2-') or pv.startswith('roam-pocket-0.2.3-'):
+if pv.startswith('roam-pocket-0.2.2-') or pv.startswith('roam-pocket-0.2.3-') or pv.startswith('roam-pocket-0.2.4-'):
     if not isinstance(ao,dict) or ao.get('applied') is not True or ao.get('markersSeen') is not True:
         raise SystemExit('applyOpt missing/not applied')
     base=ao.get('base') or {}
@@ -101,7 +101,7 @@ if pv.startswith('roam-pocket-0.2.2-') or pv.startswith('roam-pocket-0.2.3-'):
     if not isinstance(base.get('outputs'),int) or base.get('outputs') <= 0:
         raise SystemExit('applyOpt base outputs missing')
 a23=m.get('applyOpt23') or {}
-if pv.startswith('roam-pocket-0.2.3-'):
+if pv.startswith('roam-pocket-0.2.3-') or pv.startswith('roam-pocket-0.2.4-'):
     if not isinstance(a23,dict) or a23.get('applied') is not True or a23.get('markersSeen') is not True:
         raise SystemExit('applyOpt23 (boot-023 fast23) missing/not applied')
     if (a23.get('patchMarkers') or {}).get('fast23') != '/* pi-roam-fast23-v1 */':

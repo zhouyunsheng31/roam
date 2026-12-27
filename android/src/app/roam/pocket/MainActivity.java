@@ -142,9 +142,10 @@ public class MainActivity extends Activity {
     private boolean resumedOnce = false;
 
     // ---- Instant local desktop (bundled Launcher UI) + Pi handoff ----
-    private static final long INSTANT_READY_TIMEOUT_MS = 3500L;
+    private static final long INSTANT_READY_TIMEOUT_MS = LaunchRecovery.INSTANT_READY_TIMEOUT_MS;
     private static final long PROBE_INTERVAL_MS = 150L;
     private static final long PI_PAGE_WATCH_MS = 500L;
+    private static final long PI_RECOVERY_TICK_MS = LaunchRecovery.PI_RECOVERY_TICK_MS;
     private InstantStateStore instantStore;
     private PiDbSeedReader instantSeedReader;
     private WebView instantView;
@@ -161,7 +162,11 @@ public class MainActivity extends Activity {
     private long metricOriginUptime = 0L;
     private boolean hotResumeStart = false;
     private final InstantHandoff handoff = new InstantHandoff();
+    private final LaunchRecovery recovery = new LaunchRecovery();
+    /** Non-null while a manual-retry notice (slow hint or real failure) owns the instant status banner. */
+    private String piRetryNoticeMessage = null;
     private int pageWatchSeq = 0;
+    private int piRecoverySeq = 0;
     private int instantLoadToken = 0;
     private long piReportedVersion = 0L;
     private boolean piCodingClickMillisSet = false;
@@ -174,7 +179,9 @@ public class MainActivity extends Activity {
     // ---- Startup metrics (anonymous opt-in; default unset, zero network) ----
     private static final String STARTUP_METRICS_ENDPOINT = "https://154.219.117.27:18796/v1/startup-metrics";
     private StartupMetricsClient metricsClient;
-    private boolean instantMetricRecorded = false;
+    private boolean instantReadyMetricRecorded = false;
+    private boolean instantTimeoutMetricRecorded = false;
+    private boolean instantFailureMetricRecorded = false;
     private boolean piHomeMetricRecorded = false;
     private boolean startupMetricRecorded = false;
     private long measurePiHomeMs = -1L;
@@ -227,8 +234,8 @@ public class MainActivity extends Activity {
         try { instantStore.load(); } catch (Throwable ignored) {}
         buildChannelPublic = "public".equals(loadBuildChannel());
         try {
-            String vn = "0.2.3";
-            int vc = 6;
+            String vn = "0.2.4";
+            int vc = 7;
             try {
                 android.content.pm.PackageInfo pi = getPackageManager().getPackageInfo(getPackageName(), 0);
                 if (pi.versionName != null && !pi.versionName.isEmpty()) vn = pi.versionName;
@@ -252,6 +259,7 @@ public class MainActivity extends Activity {
         applyStatus(runtime.getStatus());
         applyCurrentSystemBars();
         startRuntimeService();
+        startPiRecoveryLoop();
     }
 
     private String loadBuildChannel() {
@@ -919,6 +927,7 @@ public class MainActivity extends Activity {
         WebView iv = instantView;
         if (iv == null) return;
         instantReadyFlag = false;
+        recovery.onInstantReload(nowUptime());
         handoff.instantReady = false;
         lastInstantStatusSent = "";
         lastInstantPageSeen = -1;
@@ -927,8 +936,22 @@ public class MainActivity extends Activity {
         try { iv.loadUrl(InstantPage.URL); }
         catch (Throwable t) { onInstantFailed("load"); return; }
         main.postDelayed(() -> {
-            if (token == instantLoadToken && !instantReadyFlag && !instantFailed) onInstantFailed("timeout");
+            if (token == instantLoadToken && !instantReadyFlag && !instantFailed) onInstantReadyTimedOut();
         }, INSTANT_READY_TIMEOUT_MS);
+    }
+
+    /**
+     * 0.2.4: the 3.5s timer is a diagnostic timeout only. The bundled desktop
+     * stays visible and operable, its WebView is never destroyed, and a late
+     * instantReady is still accepted by onInstantReady(). No data is reset.
+     */
+    private void onInstantReadyTimedOut() {
+        if (instantFailed || instantReadyFlag) return;
+        if (!recovery.onInstantTimeout(nowUptime())) return;
+        if (loadingLayer != null) loadingLayer.setVisibility(View.GONE);
+        if (failureLayer != null) failureLayer.setVisibility(View.GONE);
+        if (instantView != null && !handoffDoneFlag) instantView.setVisibility(View.VISIBLE);
+        metricsOnInstantTimeout(metricSinceOrigin());
     }
 
     private WebResourceResponse serveInstant(String url) {
@@ -1104,8 +1127,7 @@ public class MainActivity extends Activity {
                 onInstantCancelOpen();
                 instantReply(proxy, id, true, null, null);
             } else if ("retryPi".equals(method)) {
-                runtime.restart();
-                pushInstantEvent(InstantPage.simpleEventJson("retrying"));
+                onInstantRetryPi();
                 instantReply(proxy, id, true, null, null);
             } else if ("copyDiagnostic".equals(method)) {
                 copyDiagnosticReport();
@@ -1210,6 +1232,9 @@ public class MainActivity extends Activity {
             return;
         }
         if (!instantReadyFlag) {
+            // Late instantReady after the 3.5s diagnostic timer is still valid:
+            // recover normally without reloading/resetting the desktop state.
+            recovery.onInstantReady(nowUptime());
             instantReadyFlag = true;
             long ms = metricSinceOrigin();
             handoff.onInstantReady(instantStore == null ? 0 : instantStore.getPage());
@@ -1218,9 +1243,27 @@ public class MainActivity extends Activity {
             applyCurrentSystemBars();
             maybeShowMetricsConsentPrompt();
             startProbeLoop();
+            evaluateHandoff(nowUptime());
         }
         instantReply(proxy, id, true, null, null);
         pushInstantStatus(runtime.getStatus());
+    }
+
+    private void onInstantRetryPi() {
+        pushInstantEvent(InstantPage.simpleEventJson("retrying"));
+        clearPiRetryNotice();
+        StatusSnapshot s = runtime.getStatus();
+        if (s != null && s.phase == StatusSnapshot.Phase.READY && s.port > 0) {
+            // Runtime is healthy: recover the stuck Pi page without stopping PRoot/Node
+            // or touching files/home. If Pi had taken over, reveal the local desktop first.
+            if (handoffDoneFlag) fallBackToInstant(s);
+            recovery.resetPiForManualRetry(nowUptime());
+            pageFailed = false;
+            lastWebError = null;
+            reloadPiPageForRecovery(s, false);
+        } else {
+            runtime.restart();
+        }
     }
 
     private void onInstantRequestOpen(String kind, String appId, long clickAtUptime) {
@@ -1238,9 +1281,9 @@ public class MainActivity extends Activity {
         if (handoffDoneFlag) {
             String[] action = handoff.takePendingAction();
             if (action != null) executePiAction(action[0], action[1], nowUptime());
-        } else if (instantReadyFlag) {
+        } else {
             if (!piProbeRunning) startProbeLoop();
-            evaluateHandoff(nowUptime());
+            if (instantReadyFlag) evaluateHandoff(nowUptime());
         }
     }
 
@@ -1264,15 +1307,11 @@ public class MainActivity extends Activity {
         if (!piProbeRunning) startProbeLoop();
     }
 
-    private void pushInstantStatus(StatusSnapshot s) {
-        if (instantView == null || instantFailed || handoffDoneFlag) return;
-        String ev = InstantPage.statusEventJson(s);
-        if (ev.equals(lastInstantStatusSent)) return;
-        lastInstantStatusSent = ev;
-        pushInstantEvent(ev);
+    private void clearPiRetryNotice() {
+        piRetryNoticeMessage = null;
     }
 
-    private void pushInstantErrorEvent(String message) {
+    private static String instantRetryNoticeJson(String message) {
         Map<String, Object> st = new LinkedHashMap<String, Object>();
         st.put("phase", "error");
         st.put("piReady", Boolean.FALSE);
@@ -1282,7 +1321,32 @@ public class MainActivity extends Activity {
         Map<String, Object> ev = new LinkedHashMap<String, Object>();
         ev.put("event", "status");
         ev.put("status", st);
-        String json = MiniJson.stringify(ev);
+        return MiniJson.stringify(ev);
+    }
+
+    private void pushInstantStatus(StatusSnapshot s) {
+        if (instantView == null || instantFailed || handoffDoneFlag) return;
+        if (piRetryNoticeMessage != null && s != null
+                && s.phase == StatusSnapshot.Phase.READY) {
+            // A slow-page retry hint or real Pi failure notice must stay visible:
+            // ordinary runtime READY status updates must not clear the retry banner.
+            String notice = instantRetryNoticeJson(piRetryNoticeMessage);
+            if (notice.equals(lastInstantStatusSent)) return;
+            lastInstantStatusSent = notice;
+            pushInstantEvent(notice);
+            return;
+        }
+        String ev = InstantPage.statusEventJson(s);
+        if (ev.equals(lastInstantStatusSent)) return;
+        lastInstantStatusSent = ev;
+        pushInstantEvent(ev);
+    }
+
+    private void pushInstantErrorEvent(String message) {
+        String msg = message == null || message.isEmpty() ? "Roam 页面没能打开" : message;
+        piRetryNoticeMessage = msg;
+        String json = instantRetryNoticeJson(msg);
+        if (json.equals(lastInstantStatusSent)) return;
         lastInstantStatusSent = json;
         pushInstantEvent(json);
     }
@@ -1403,6 +1467,12 @@ public class MainActivity extends Activity {
             try { piReportedVersion = Long.parseLong(v.trim()); } catch (NumberFormatException ignored) {}
         }
         String fp = instantStore == null ? null : instantStore.currentFingerprint();
+        boolean homeObserved = d && p;
+        recovery.onPiHomeObserved(now, homeObserved);
+        if (homeObserved && piRetryNoticeMessage != null && !handoffDoneFlag) {
+            clearPiRetryNotice();
+            pushInstantStatus(runtime.getStatus());
+        }
         boolean firstReady = handoff.observePi(now, d, p, hash, pg, fp);
         if (firstReady && !piHomeReportedThisRun) {
             piHomeReportedThisRun = true;
@@ -1463,6 +1533,7 @@ public class MainActivity extends Activity {
 
     private void doHandoff(boolean withAction, long now) {
         if (handoffDoneFlag || instantFailed) return;
+        clearPiRetryNotice();
         dismissMetricsPromptAndCancel();
         String[] action = withAction ? handoff.takePendingAction() : null;
         handoffDoneFlag = true;
@@ -1588,6 +1659,108 @@ public class MainActivity extends Activity {
         } catch (Throwable ignored) {}
     }
 
+    // ---- Pi page recovery watchdog (0.2.4) ----
+
+    private void startPiRecoveryLoop() {
+        stopPiRecoveryLoop();
+        final int seq = ++piRecoverySeq;
+        main.postDelayed(() -> piRecoveryTick(seq), PI_RECOVERY_TICK_MS);
+    }
+
+    private void stopPiRecoveryLoop() {
+        piRecoverySeq++;
+    }
+
+    private void piRecoveryTick(final int seq) {
+        if (seq != piRecoverySeq) return;
+        try {
+            StatusSnapshot s = runtime.getStatus();
+            if (s != null && s.phase == StatusSnapshot.Phase.READY && instantActive()) {
+                long now = nowUptime();
+                boolean homeObserved = handoff.piDesktopReady && handoff.piLauncherReady;
+                LaunchRecovery.Decision decision = recovery.evaluatePi(now, true, true,
+                        handoffDoneFlag, webView != null, webLoaded, webPageReady,
+                        pageFailed, homeObserved);
+                applyPiRecoveryAction(decision.action, s, now);
+            }
+        } catch (Throwable ignored) {}
+        if (seq == piRecoverySeq) {
+            main.postDelayed(() -> piRecoveryTick(seq), PI_RECOVERY_TICK_MS);
+        }
+    }
+
+    private void applyPiRecoveryAction(LaunchRecovery.Action action, StatusSnapshot s, long now) {
+        if (action == null || action == LaunchRecovery.Action.NONE) return;
+        if (action == LaunchRecovery.Action.FALLBACK_TO_INSTANT) {
+            if (handoffDoneFlag) {
+                fallBackToInstant(s);
+            } else if (instantView != null) {
+                if (loadingLayer != null) loadingLayer.setVisibility(View.GONE);
+                if (failureLayer != null) failureLayer.setVisibility(View.GONE);
+                instantView.setVisibility(View.VISIBLE);
+            }
+            return;
+        }
+        if (!instantActive()) return;
+        if (action == LaunchRecovery.Action.REPORT_PI_FAILURE) {
+            if (handoffDoneFlag) {
+                fallBackToInstant(s);
+            } else if (instantView != null) {
+                if (loadingLayer != null) loadingLayer.setVisibility(View.GONE);
+                if (failureLayer != null) failureLayer.setVisibility(View.GONE);
+                instantView.setVisibility(View.VISIBLE);
+            }
+            String msg = lastWebError == null || lastWebError.isEmpty()
+                    ? "Roam 页面没能打开，可重试" : lastWebError;
+            pushInstantErrorEvent(msg);
+            return;
+        }
+        if (action == LaunchRecovery.Action.SHOW_RETRY_HINT) {
+            if (handoffDoneFlag) return;
+            if (instantView != null) {
+                if (loadingLayer != null) loadingLayer.setVisibility(View.GONE);
+                if (failureLayer != null) failureLayer.setVisibility(View.GONE);
+                instantView.setVisibility(View.VISIBLE);
+            }
+            // Slow but not failed: keep the usable desktop and late-readiness path;
+            // only offer manual retry without touching recovery budgets/failure state.
+            String msg = webPageReady
+                    ? "Roam 桌面仍在准备，可手动重试"
+                    : "Roam 页面仍在加载，可手动重试";
+            pushInstantErrorEvent(msg);
+            return;
+        }
+        if (handoffDoneFlag) {
+            fallBackToInstant(s);
+            return;
+        }
+        reloadPiPageForRecovery(s, action == LaunchRecovery.Action.RECREATE_AND_RELOAD);
+    }
+
+    private void reloadPiPageForRecovery(StatusSnapshot s, boolean recreate) {
+        if (s == null || s.phase != StatusSnapshot.Phase.READY || s.port <= 0) return;
+        if (recreate && webView != null) {
+            try {
+                root.removeView(webView);
+                webView.destroy();
+            } catch (Throwable ignored) {}
+            webView = null;
+            webViewPort = 0;
+        }
+        ensureWebView(s.port);
+        if (webView == null) return;
+        clearPiRetryNotice();
+        pageFailed = false;
+        lastWebError = null;
+        handoff.resetPi();
+        if (instantActive() && !handoffDoneFlag && webView != null) {
+            // Keep the Pi page rendering underneath the opaque local desktop.
+            webView.setVisibility(View.VISIBLE);
+        }
+        loadPiRoamPage();
+        if (instantActive() && !handoffDoneFlag) pushInstantStatus(s);
+    }
+
     // ---- failure / fallback ----
 
     private void fallBackToInstant(StatusSnapshot s) {
@@ -1595,6 +1768,7 @@ public class MainActivity extends Activity {
             applyLegacyStatus(s);
             return;
         }
+        clearPiRetryNotice();
         handoffDoneFlag = false;
         webShown = false;
         handoff.handoffDone = false;
@@ -1627,6 +1801,8 @@ public class MainActivity extends Activity {
 
     private void onInstantFailed(String reason) {
         if (instantFailed) return;
+        clearPiRetryNotice();
+        recovery.onInstantHardFailure();
         instantFailed = true;
         instantReadyFlag = false;
         handoffDoneFlag = false;
@@ -1710,8 +1886,8 @@ public class MainActivity extends Activity {
     }
 
     private void metricsOnInstantReady(long ms) {
-        if (metricsClient == null || instantMetricRecorded) return;
-        instantMetricRecorded = true;
+        if (metricsClient == null || instantReadyMetricRecorded) return;
+        instantReadyMetricRecorded = true;
         StartupMetricsClient.Stages st = new StartupMetricsClient.Stages();
         st.instantMs = ms;
         st.waitedMs = ms;
@@ -1719,9 +1895,19 @@ public class MainActivity extends Activity {
         catch (Throwable ignored) {}
     }
 
+    private void metricsOnInstantTimeout(long waitedMs) {
+        if (metricsClient == null || instantTimeoutMetricRecorded) return;
+        instantTimeoutMetricRecorded = true;
+        StartupMetricsClient.Stages st = new StartupMetricsClient.Stages();
+        st.waitedMs = Math.max(0L, waitedMs);
+        try {
+            metricsClient.recordEventNow(StartupMetricsClient.METRIC_INSTANT, metricKind(), "timeout", st);
+        } catch (Throwable ignored) {}
+    }
+
     private void metricsOnInstantFailed(long waitedMs, String result) {
-        if (metricsClient == null || instantMetricRecorded) return;
-        instantMetricRecorded = true;
+        if (metricsClient == null || instantFailureMetricRecorded) return;
+        instantFailureMetricRecorded = true;
         StartupMetricsClient.Stages st = new StartupMetricsClient.Stages();
         st.waitedMs = Math.max(0L, waitedMs);
         try {
@@ -2134,6 +2320,9 @@ public class MainActivity extends Activity {
 
     private void applyStatus(StatusSnapshot s) {
         if (s == null) return;
+        boolean newStart = s.phase == StatusSnapshot.Phase.READY
+                && s.startedAtMs != loadedForStart;
+        if (s.phase != StatusSnapshot.Phase.READY || newStart) clearPiRetryNotice();
         pushInstantStatus(s);
         if (!instantActive()) {
             applyLegacyStatus(s);
@@ -2141,6 +2330,14 @@ public class MainActivity extends Activity {
         }
         if (handoffDoneFlag) {
             if (s.phase == StatusSnapshot.Phase.READY) {
+                // Real renderer crash / failed Pi page after takeover must never
+                // leave an empty screen: reveal the local desktop and let the
+                // recovery watchdog reload Pi underneath it. A slow page or a
+                // coding/settings route without Home markers is NOT a failure.
+                if (webView == null || pageFailed || recovery.hasUnresolvedPiFailure()) {
+                    fallBackToInstant(s);
+                    return;
+                }
                 if (webView != null && webShown) pushStatusToWeb();
                 return;
             }
@@ -2148,13 +2345,6 @@ public class MainActivity extends Activity {
             fallBackToInstant(s);
         }
         if (s.phase == StatusSnapshot.Phase.READY) {
-            if (pageFailed) {
-                pushInstantErrorEvent(lastWebError == null ? "Roam 页面没能打开" : lastWebError);
-                return;
-            }
-            ensureWebView(s.port);
-            if (webView == null) return;
-            boolean newStart = s.startedAtMs != loadedForStart;
             if (newStart) {
                 webPageReady = false;
                 pageSignedOutSeen = false;
@@ -2162,9 +2352,26 @@ public class MainActivity extends Activity {
                 lastWebError = null;
                 pageFailed = false;
                 handoff.resetPi();
+                recovery.resetPiForNewRuntime(nowUptime());
                 piHomeReportedThisRun = false;
                 piReportedVersion = 0L;
             }
+            if (pageFailed) {
+                pushInstantErrorEvent(lastWebError == null ? "Roam 页面没能打开" : lastWebError);
+                return;
+            }
+            if (recovery.hasUnresolvedPiFailure()) {
+                // Real error/crash recovery (backoff + bounded retries) owns the
+                // reload; keep the local desktop usable instead of bypassing it.
+                if (loadingLayer != null) loadingLayer.setVisibility(View.GONE);
+                if (failureLayer != null) failureLayer.setVisibility(View.GONE);
+                if (instantView != null) instantView.setVisibility(View.VISIBLE);
+                if (webView != null) webView.setVisibility(View.GONE);
+                webShown = false;
+                return;
+            }
+            ensureWebView(s.port);
+            if (webView == null) return;
             String owner = runtime.getOwnerUrlInternal();
             boolean signedInOnce = prefs.getBoolean(PREF_SIGNED_IN, false);
             boolean canUseOwner = owner != null && ownerLinkTriedStartedAt != s.startedAtMs
@@ -2199,6 +2406,15 @@ public class MainActivity extends Activity {
 
         if (s == null) return;
         if (s.phase == StatusSnapshot.Phase.READY) {
+            boolean newStart = s.startedAtMs != loadedForStart;
+            if (newStart) {
+                webPageReady = false;
+                pageSignedOutSeen = false;
+                renderFailureCount = 0;
+                lastWebError = null;
+                pageFailed = false;
+                recovery.resetPiForNewRuntime(nowUptime());
+            }
             if (pageFailed) {
                 showFailure("Roam 页面没能打开",
                         lastWebError == null ? "页面加载失败" : lastWebError,
@@ -2209,14 +2425,6 @@ public class MainActivity extends Activity {
             if (webView == null) {
                 showFailure("Roam 页面没能打开", "无法创建页面视图", "重试", s);
                 return;
-            }
-            boolean newStart = s.startedAtMs != loadedForStart;
-            if (newStart) {
-                webPageReady = false;
-                pageSignedOutSeen = false;
-                renderFailureCount = 0;
-                lastWebError = null;
-                pageFailed = false;
             }
             String owner = runtime.getOwnerUrlInternal();
             boolean signedInOnce = prefs.getBoolean(PREF_SIGNED_IN, false);
@@ -2266,10 +2474,12 @@ public class MainActivity extends Activity {
 
     private void onRetryPressed() {
         StatusSnapshot s = runtime.getStatus();
+        clearPiRetryNotice();
         pageFailed = false;
         lastWebError = null;
         if (s.phase == StatusSnapshot.Phase.READY) {
             runtime.beginHotResume();
+            recovery.resetPiForManualRetry(nowUptime());
             webLoaded = false;
             webPageReady = false;
             ensureWebView(s.port);
@@ -2294,6 +2504,7 @@ public class MainActivity extends Activity {
     }
 
     private void showPageFailure(String message) {
+        recovery.onPiPageFailed(nowUptime());
         pageFailed = true;
         lastWebError = message;
         webPageReady = false;
@@ -2548,6 +2759,18 @@ public class MainActivity extends Activity {
                 webPageReady = false;
                 webShown = false;
                 renderFailureCount++;
+                recovery.onPiRendererGone(nowUptime());
+                if (handoffDoneFlag) {
+                    fallBackToInstant(runtime.getStatus());
+                }
+                if (instantActive()) {
+                    // Recovery watchdog recreates/reloads the Pi WebView with backoff;
+                    // the local desktop stays visible and usable meanwhile.
+                    if (renderFailureCount > 2) {
+                        showPageFailure("页面渲染进程多次异常，请重新打开");
+                    }
+                    return true;
+                }
                 if (renderFailureCount <= 2) {
                     main.postDelayed(() -> {
                         StatusSnapshot cur = runtime.getStatus();
@@ -2735,8 +2958,10 @@ public class MainActivity extends Activity {
         lastWebError = null;
         renderFailureCount = 0;
         webPageReady = true;
+        recovery.onPiPageLoaded(nowUptime());
         applySafeAreaToPage();
         runtime.noteWebShown();
+        if (instantActive()) pushInstantStatus(runtime.getStatus());
         injectHelperAndPush();
         view.postDelayed(() -> {
             if (webView == view && webShown) injectHelperAndPush();
@@ -2909,6 +3134,9 @@ public class MainActivity extends Activity {
         lastWebError = null;
         desktopInteractiveReported = false;
         interactiveProbeSeq++;
+        clearPiRetryNotice();
+        handoff.resetPi();
+        recovery.onPiLoadStarted(nowUptime());
         webView.loadUrl(url);
     }
 
@@ -3142,6 +3370,7 @@ public class MainActivity extends Activity {
         }
         stopProbeLoop();
         stopPiPageWatch();
+        stopPiRecoveryLoop();
         if (instantView != null) {
             try {
                 root.removeView(instantView);

@@ -1,14 +1,14 @@
-# Roam Pocket 0.2.3（源码）
+# Roam Pocket 0.2.4（源码）
 
 [GitHub Releases](https://github.com/zhouyunsheng31/roam/releases)
 
 Roam 是运行在 Android 手机上的「第二手机」：本地 PRoot Linux 环境（Ubuntu 24.04.3 arm64 +
 Node.js 26.15.1 + Pi Roam 1.12.0 原生 Home/Coding 补丁）与原生 Android 壳。本仓库提供
-**Roam Pocket 0.2.3（versionCode 6）** 的完整可构建源码，包括：
+**Roam Pocket 0.2.4（versionCode 7）** 的完整可构建源码，包括：
 
 | 目录 | 内容 |
 | --- | --- |
-| `android/` | Android 壳源码（`app.roam.pocket`）、资源、纯 Java 构建/验包工具、payload 打包与静态校验脚本、JVM 测试；PRoot/loader 二进制与第三方许可/源码材料；0.2.3 新增本地即时桌面宿主、状态持久层与升级种子读取、匿名启动耗时客户端 |
+| `android/` | Android 壳源码（`app.roam.pocket`）、资源、纯 Java 构建/验包工具、payload 打包与静态校验脚本、JVM 测试；PRoot/loader 二进制与第三方许可/源码材料；0.2.3 新增本地即时桌面宿主、状态持久层与升级种子读取、匿名启动耗时客户端；0.2.4 新增 `LaunchRecovery` 启动恢复状态机并修正精确桥名/超时回退 |
 | `instant-start/` | 即时桌面公开契约与 `instant-start/ui/` 独立单文件静态包源码（复用 `launcher-ui/src`，`source-lock.json` 锁定哈希） |
 | `native-home/` | Pi Roam 1.12.0 原生 Home / Coding 手机体验 overlay（37 个文件）及构建脚本；包含 `vendor/launcher-ui` 冻结快照、`instant-*` 同步面与主题色 |
 | `launcher-ui/` | 原生 Home 桌面 UI 模块源码：壁纸/头像资源、布局纯函数、样式与构建/单测脚本 |
@@ -20,8 +20,10 @@ Node.js 26.15.1 + Pi Roam 1.12.0 原生 Home/Coding 补丁）与原生 Android �
 | `boot-023/` | 构建期 fast23：已验证元数据/哈希状态、base 输出单文件 pack、预构建 Worker facets；失败自动回退 boot-022/原逻辑 |
 | `web-app-plugin/` | 独立安装的 Pi Roam 插件 `roam.webapps@0.1.0`：多本机 Web 服务独立回环 origin/Cookie 隔离 |
 
-> **状态说明**：0.2.3 为下一版源码，预发布/正式包以 [Releases](https://github.com/zhouyunsheng31/roam/releases)
-> 为准。公开源码树不包含签名密钥、预编译 APK、构建缓存/日志、内部记录/截图或用户数据。自行构建的
+> **状态说明**：0.2.4 为下一版源码，预发布/正式包以 [Releases](https://github.com/zhouyunsheng31/roam/releases)
+> 为准。0.2.4 是 Android 应用层修复，Linux payload 可直接复用 0.2.3 已验证的同一份原始归档
+> （`android/dist/payload-0.2.3/`，`payloadVersion` 仍为 `roam-pocket-0.2.3-…`），无需重新构建 Linux
+> 环境。公开源码树不包含签名密钥、预编译 APK、构建缓存/日志、内部记录/截图或用户数据。自行构建的
 > APK 会生成独立的本地测试签名；与 Releases 包签名不同，Android 会拒绝覆盖安装（需卸载后重装，
 > 会清空应用数据）。仓库不索要、不接收也不分发任何私有签名密钥。
 
@@ -46,12 +48,12 @@ cd native-home
 cd ../instant-start/ui
 node scripts/build.mjs
 
-# 3) 构建 payload 与 APK（默认 versionName=0.2.3 / versionCode=6）
+# 3) 构建 payload 与 APK（默认 versionName=0.2.4 / versionCode=7）
 cd ../../android
 ./build.sh
 
 # 4) 静态校验（签名、16 KiB 对齐、SDK/权限、dex、即时桌面包、ELF pin、payload ledger）
-./verify.sh dist/Roam-0.2.3.apk
+./verify.sh dist/Roam-0.2.4.apk
 
 # 5) 可选：主机 JVM 单测（真实 payload 解压 + JSON 契约 + ledger 校验，不访问外网）
 ./tests/run-host-tests.sh
@@ -60,14 +62,18 @@ cd ../../android
 - 公开构建默认把 `assets/build-meta.json` 的 `channel` 写为 `public`（首次启动显示非模态匿名启动耗时
   同意卡片）；调试用途可设 `ROAM_BUILD_CHANNEL=internal`。即时 UI 输出目录可用
   `ROAM_INSTANT_UI_DIR` 指定。
+- 0.2.4 可复用 0.2.3 已验证的 Linux payload（仅应用层变化）：在 `android/` 下执行
+  `ROAM_SKIP_PAYLOAD=1 ROAM_PAYLOAD_DIR="$PWD/dist/payload-0.2.3" ./build.sh`；不新增依赖，
+  打包出的 APK 内 `payloadVersion` 仍为 `roam-pocket-0.2.3-…`。
 - 主要产物：
   - `native-home/runtime/pi-roam-1.12.0/`（完整 Pi Roam 1.12.0 + overlay + 依赖）
   - `native-home/dist/pi-roam-overlay/`（37 文件）、`native-home/dist/manifest.json`、
     `native-home/dist/apply.sh`
   - `instant-start/ui/dist/index.html` 与 `manifest.json`
-  - `android/dist/payload-0.2.3/roam-linux-arm64.tar.gz` 与 `payload-manifest.json`
-  - `android/dist/Roam-0.2.3.apk`、`SHA256SUMS-0.2.3`、`build-info-0.2.3.txt`、
-    `verification-0.2.3.txt`
+  - `android/dist/payload-0.2.3/roam-linux-arm64.tar.gz` 与 `payload-manifest.json`（0.2.4 可直接复用；
+    默认重新打包时为 `payload-0.2.4/`）
+  - `android/dist/Roam-0.2.4.apk`、`SHA256SUMS-0.2.4`、`build-info-0.2.4.txt`、
+    `verification-0.2.4.txt`
 - 构建脚本默认把下载缓存放在 `.cache/`、测试签名密钥放在 `android/.signing/`，两者均被 `.gitignore`
   排除。签名密钥仅用于本地测试构建，不得用于正式发布。
 - **复用已有构建缓存与外部签名（可选）**：如本机已有校验过的缓存，可在不复制进仓库的前提下设置
@@ -107,8 +113,11 @@ cd launcher-ui && node --test test/layout.test.mjs
 cd agent && NODE26=/path/to/node-v26.15.1/bin/node node scripts/regression.mjs
 ```
 
-## 功能与实现要点（0.2.3）
+## 功能与实现要点（0.2.3 / 0.2.4）
 
+- **0.2.4 应用层修复**：统一即时桌面桥对象名为 `__RoamInstantNative`（DEX 与即时页面调用一致）；
+  `instantReady` 3.5 秒超时只记录诊断，不销毁本地桌面或退回旧加载页，迟到就绪仍可正常接管；新增
+  `LaunchRecovery` 处理 Pi Home 页面卡住、加载失败或渲染进程崩溃后的本地桌面回退与有界重试。
 - **Android 壳与即时桌面**：纯 Java（无 Gradle）、`minSdk 26`/`targetSdk 28`/`arm64-v8a`。
   打开即显示 APK 内置的本地即时桌面（独立 origin `https://instant.roam.local`，与真实 Pi Home 复用
   同一份 `launcher-ui` 源码与素材），可在 Pi 启动期间真实翻页、拖动、换壁纸/头像并本地持久化；

@@ -13,7 +13,8 @@ public final class InstantPage {
     public static final String ORIGINS = ORIGIN;
     public static final String URL = ORIGIN + "/index.html";
     public static final String PLACEHOLDER = "<!--ROAM_INSTANT_BOOT_SLOT-->";
-    public static final String BRIDGE_OBJECT = "RoamInstantNative";
+    /** Must match the JS object the bundled instant UI calls (window.__RoamInstantNative). */
+    public static final String BRIDGE_OBJECT = "__RoamInstantNative";
     public static final String WALLPAPER_PATH = "/wallpaper.dataurl";
     public static final int SPLIT_WALLPAPER_MIN_CHARS = 100_000;
     public static final int SPLIT_WALLPAPER_MAX_CHARS = 4_000_000;

@@ -76,7 +76,7 @@ public final class PocketRuntime {
     private static final long PROOT_PROBE_TIMEOUT_MS = 15000;
     private static final long SH_PROBE_TIMEOUT_MS = 45000;
     private static final long NODE_PROBE_TIMEOUT_MS = 90000;
-    private static final String APP_VERSION = "0.2.3";
+    private static final String APP_VERSION = "0.2.4";
     private static final String META_PREFS = "roam_runtime_meta";
     private static final String KEY_LAST_VERSION_CODE = "last_version_code";
     private static final Pattern OWNER_LINK = Pattern.compile(

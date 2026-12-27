@@ -3,7 +3,7 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-APK="${1:-$ROOT/dist/Roam-0.2.3.apk}"
+APK="${1:-$ROOT/dist/Roam-0.2.4.apk}"
 EXPECTED_CERT_SHA="${ROAM_EXPECT_CERT_SHA:-}"
 PROOT_PIN="$ROOT/vendor/proot-operit2-v2.0.0-rc.3-arm64"
 LOADER_PIN="$ROOT/vendor/proot-loader-operit2-v2.0.0-rc.3-arm64"
@@ -38,7 +38,7 @@ EXPECTED_VERSION="${ROAM_VERSION_NAME:-}"
 if [ -z "$EXPECTED_VERSION" ]; then
   EXPECTED_VERSION="$(basename "$APK" | sed -n 's/^Roam-\(.*\)\.apk$/\1/p')"
 fi
-[ -n "$EXPECTED_VERSION" ] || EXPECTED_VERSION="0.2.3"
+[ -n "$EXPECTED_VERSION" ] || EXPECTED_VERSION="0.2.4"
 
 # 1. signature + alignment
 if "$APKSIGNER" verify --verbose --print-certs "$APK" > $TMP/roam-pocket-sign.txt 2>&1; then
@@ -77,6 +77,7 @@ if [ -z "$EXPECTED_CODE" ]; then
     0.2.1) EXPECTED_CODE=4 ;;
     0.2.2) EXPECTED_CODE=5 ;;
     0.2.3) EXPECTED_CODE=6 ;;
+    0.2.4) EXPECTED_CODE=7 ;;
     0.2.0) EXPECTED_CODE=3 ;;
   esac
 fi
@@ -171,7 +172,7 @@ print(f"archiveBytes={m['archiveBytes']} uncompressedTarBytes={m['uncompressedTa
 print("extraPlugins=" + ", ".join(f"{p['name']}@{p['version']}" for p in m.get('extraPlugins', [])))
 PY
   cat $TMP/roam-pocket-payload-info.txt | sed 's/^/INFO  /'
-  if [ "$EXPECTED_VERSION" = "0.2.3" ]; then
+  if [ "$EXPECTED_VERSION" = "0.2.3" ] || [ "$EXPECTED_VERSION" = "0.2.4" ]; then
     if MANIFEST_JSON="$TMP/roam-pocket-manifest.json" python3 - <<'PY23'
 import json, os, sys
 m = json.load(open(os.environ["MANIFEST_JSON"], encoding="utf-8"))
@@ -195,15 +196,15 @@ if "opt/pi-roam/dist/main.js" in [f.get("path") for f in files]:
 print("applyOpt23=applied planFiles=5 workerAdded=%d packBytes=%d outputs=%d" % (len(added), b.get("packBytes"), b.get("outputs")))
 PY23
     then
-      ok "0.2.3 payload manifest carries boot-023 applyOpt23 (planFiles=5 + worker facets + pack metadata, no main.js duplicate)"
+      ok "$EXPECTED_VERSION payload manifest carries boot-023 applyOpt23 (planFiles=5 + worker facets + pack metadata, no main.js duplicate)"
     else
-      bad "0.2.3 payload manifest applyOpt23 check failed"
+      bad "$EXPECTED_VERSION payload manifest applyOpt23 check failed"
     fi
   fi
   # 0.2.2 payloads must carry prewarm + hot-apply + base-cache ledger (applyOpt)
   # and the overlay-source/final-file hash ledger; stream-verify against the APK tar.
   LEDGER_REQUIRED=0
-  if [ "$EXPECTED_VERSION" = "0.2.3" ] || [ "$EXPECTED_VERSION" = "0.2.2" ] || [ "$EXPECTED_VERSION" = "0.2.1" ]; then LEDGER_REQUIRED=1; fi
+  if [ "$EXPECTED_VERSION" = "0.2.4" ] || [ "$EXPECTED_VERSION" = "0.2.3" ] || [ "$EXPECTED_VERSION" = "0.2.2" ] || [ "$EXPECTED_VERSION" = "0.2.1" ]; then LEDGER_REQUIRED=1; fi
   if [ "$LEDGER_REQUIRED" = "1" ]; then
     if python3 "$ROOT/tools/payload_ledger.py" verify-apk "$APK" --require-prewarm; then
       ok "$EXPECTED_VERSION payload ledger + prewarm + applyOpt base cache + final file hashes verified"
@@ -323,22 +324,29 @@ strings $TMP/roam-pocket-classes.dex > $TMP/roam-pocket-dex-strings.txt
 for cls in 'Lapp/roam/pocket/MainActivity;' 'Lapp/roam/pocket/PocketRuntime;' 'Lapp/roam/pocket/RuntimeDiagnostics;' 'Lapp/roam/pocket/StartupTrace;' 'Lapp/roam/pocket/DiagnosticReport;' 'Lapp/roam/pocket/FileChooserPolicy;' 'Lapp/roam/pocket/RoamLiquidProgressView;' 'Lapp/roam/pocket/ProcessProbe;' 'Lapp/roam/pocket/TarExtractor;' 'Lapp/roam/pocket/BuiltinPluginBackup;' 'Lapp/roam/pocket/PiComponentUpgrade;' 'Landroidx/webkit/WebViewCompat;'; do
   if grep -qF "$cls" $TMP/roam-pocket-dex-strings.txt; then ok "dex has $cls"; else bad "dex missing $cls"; fi
 done
-if [ "$EXPECTED_VERSION" = "0.2.2" ] || [ "$EXPECTED_VERSION" = "0.2.3" ]; then
+if [ "$EXPECTED_VERSION" = "0.2.2" ] || [ "$EXPECTED_VERSION" = "0.2.3" ] || [ "$EXPECTED_VERSION" = "0.2.4" ]; then
   for cls in 'Lapp/roam/pocket/HardlinkProbe;' 'Lapp/roam/pocket/Link2SymlinkPolicy;'; do
     if grep -qF "$cls" $TMP/roam-pocket-dex-strings.txt; then ok "dex has $cls (0.2.2+)"; else bad "dex missing $cls (0.2.2+)"; fi
   done
 fi
-if [ "$EXPECTED_VERSION" = "0.2.3" ]; then
+if [ "$EXPECTED_VERSION" = "0.2.3" ] || [ "$EXPECTED_VERSION" = "0.2.4" ]; then
   for cls in 'Lapp/roam/pocket/MiniJson;' 'Lapp/roam/pocket/InstantFingerprint;' 'Lapp/roam/pocket/InstantStateStore;' 'Lapp/roam/pocket/InstantHandoff;' 'Lapp/roam/pocket/InstantPage;' 'Lapp/roam/pocket/InstantScripts;' 'Lapp/roam/pocket/MetricsPromptPosition;' 'Lapp/roam/pocket/PiDbSeedReader;' 'Lapp/roam/pocket/StartupMetricsClient;' 'Landroidx/webkit/JavaScriptReplyProxy;'; do
-    if grep -qF "$cls" $TMP/roam-pocket-dex-strings.txt; then ok "dex has $cls (0.2.3)"; else bad "dex missing $cls (0.2.3)"; fi
+    if grep -qF "$cls" $TMP/roam-pocket-dex-strings.txt; then ok "dex has $cls (0.2.3+)"; else bad "dex missing $cls (0.2.3+)"; fi
   done
-  for marker in 'https://instant.roam.local' 'RoamInstantNative' 'roam-instant-boot' 'wallpaper.dataurl' 'omitWallpaper' 'promptYield' 'instant-pending.json' 'instant-desktop.json' 'saveChunk' 'data-roam-state-hash' 'data-roam-coding-send-ready' 'getStartupMetricsSettings' 'setStartupMetricsConsent'; do
+  for marker in 'https://instant.roam.local' '__RoamInstantNative' 'roam-instant-boot' 'wallpaper.dataurl' 'omitWallpaper' 'promptYield' 'instant-pending.json' 'instant-desktop.json' 'saveChunk' 'data-roam-state-hash' 'data-roam-coding-send-ready' 'getStartupMetricsSettings' 'setStartupMetricsConsent'; do
     if grep -qF "$marker" $TMP/roam-pocket-dex-strings.txt; then ok "dex carries instant/metrics marker: $marker"; else bad "dex missing instant/metrics marker: $marker"; fi
   done
   if grep -qE 'https://154\.219\.117\.27:18796/v1/startup-metrics' $TMP/roam-pocket-dex-strings.txt; then
     ok "dex carries startup-metrics endpoint constant (no request before consent)"
   else
     info "startup-metrics endpoint constant not in dex (metrics upload not enabled)"
+  fi
+fi
+if [ "$EXPECTED_VERSION" = "0.2.4" ]; then
+  if grep -qF 'Lapp/roam/pocket/LaunchRecovery;' $TMP/roam-pocket-dex-strings.txt; then
+    ok "dex has LaunchRecovery (0.2.4 timeout/Pi recovery watchdog)"
+  else
+    bad "dex missing LaunchRecovery (0.2.4)"
   fi
 fi
 for marker in 'roam-backups/pi-roam-plugins' 'PLUGIN_BACKUP_FAILED' 'roam-backups/pi-components' 'PI_BASE_INCOMPATIBLE'; do

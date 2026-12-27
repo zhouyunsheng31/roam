@@ -1,6 +1,6 @@
 # Roam 即时桌面契约（instant-start，公开说明 · v1.2）
 
-本文件说明 Roam 0.2.3 的本地即时桌面与 Pi 原生 Home 之间的公开接口。实现位于
+本文件说明 Roam 0.2.4 的本地即时桌面与 Pi 原生 Home 之间的公开接口。实现位于
 `instant-start/ui/`、`native-home/overlay-src/` 与 `android/`。
 
 目标：App 打开即可显示并操作与原生 Home 同源的本地桌面；Pi（PRoot + Node + Pi Roam）在后台并行
@@ -18,7 +18,7 @@
 
 ### 1.7 失败与回退
 
-即时桌面自身加载失败（超时、资源损坏、渲染进程崩溃）时，Android 回退到原有的加载/故障页流程。
+即时桌面自身硬失败（加载错误、资源损坏、渲染进程崩溃）时，Android 回退到原有的加载/故障页流程；3.5 秒未收到 `instantReady` 只记录诊断超时，不销毁或隐藏本地桌面，迟到的 `instantReady` 仍可正常恢复。
 Pi 启动失败或异常退出时，即时桌面继续可用；交接面板显示失败短句和重试/复制诊断按钮，不弹敏感日志。
 即时桌面保留页内非阻塞失败横幅（`[data-roam-instant-failure]`）。
 
@@ -69,7 +69,7 @@ Android 在 `<!--ROAM_INSTANT_BOOT_SLOT-->` 处注入惰性模板
 
 ### 3.2 桥（仅即时页面 origin `https://instant.roam.local`）
 
-仅即时 WebView 的主 frame 可访问 `window.__RoamInstantNative`（原生 `RoamInstantNative`）：
+仅即时 WebView 的主 frame 可访问 `window.__RoamInstantNative`（Android 桥对象同名 `__RoamInstantNative`）：
 
 JS → native（`postMessage(JSON.stringify(msg))`）：
 

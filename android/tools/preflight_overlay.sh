@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Fast read-only preflight before building Roam Pocket 0.2.3 (versionCode 6).
+# Fast read-only preflight before building Roam Pocket 0.2.4 (versionCode 7).
 # Verifies the native-home overlay manifest matches the unpacked runtime tree,
 # the pinned Operit2 PRoot/loader are intact, the instant-start/ui dist and
 # boot-023 files are present, and optional build scripts exist.
@@ -121,12 +121,16 @@ else
   fail "missing instant ui dist: $INSTANT_UI/dist/index.html (build instant-start/ui first)"
 fi
 
-if [ -n "$PIN_CERT" ] && [ -f "$ROOT/dist/Roam-0.2.2.apk" ] && [ -x "$TOOLS/build-tools/apksigner" ]; then
-  CERT="$("$TOOLS/build-tools/apksigner" verify --print-certs "$ROOT/dist/Roam-0.2.2.apk" 2>/dev/null | sed -n 's/^Signer #1 certificate SHA-256 digest: //p' | head -1)"
-  [ "$CERT" = "$PIN_CERT" ] || fail "0.2.2 APK certificate pin changed: $CERT"
-  ok "0.2.2 APK still carries expected signing certificate ($CERT)"
+PIN_APK=""
+for cand in "$ROOT/dist/Roam-0.2.3.apk" "$ROOT/dist/Roam-0.2.2.apk"; do
+  if [ -f "$cand" ]; then PIN_APK="$cand"; break; fi
+done
+if [ -n "$PIN_CERT" ] && [ -n "$PIN_APK" ] && [ -x "$TOOLS/build-tools/apksigner" ]; then
+  CERT="$("$TOOLS/build-tools/apksigner" verify --print-certs "$PIN_APK" 2>/dev/null | sed -n 's/^Signer #1 certificate SHA-256 digest: //p' | head -1)"
+  [ "$CERT" = "$PIN_CERT" ] || fail "$(basename "$PIN_APK") certificate pin changed: $CERT"
+  ok "$(basename "$PIN_APK") still carries expected signing certificate ($CERT)"
 else
   echo "INFO  signing certificate pin skipped (set ROAM_EXPECT_CERT_SHA to check a release pin)"
 fi
-echo "INFO  next: ./build.sh, then ./verify.sh dist/Roam-0.2.3.apk"
-echo "PREFLIGHT: PASS (ready for ./build.sh 0.2.3 / 6)"
+echo "INFO  next: ./build.sh, then ./verify.sh dist/Roam-0.2.4.apk"
+echo "PREFLIGHT: PASS (ready for ./build.sh 0.2.4 / 7)"
