@@ -274,9 +274,10 @@ def collect_legacy_webviews(port, log_path, tmp, cache_root):
             pass
     if not urls:
         raise RuntimeError('legacy webview prewarm: no page assets found')
-    def one(u): return len(fetch(u))
-    with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
-        pool.map(one, urls)
+    # One at a time: keeps the esbuild service's memory bounded on small CI runners,
+    # and any failed asset fails the build instead of shipping an incomplete cache.
+    for u in urls:
+        fetch(u)
     src = os.path.join(tmp, 'home/.pi/roam/cache/webview-11')
     if not os.path.isdir(src):
         raise RuntimeError('legacy webview prewarm produced no cache')
@@ -501,10 +502,8 @@ def main():
         for name in sorted(os.listdir(legacy_dir)):
             if len(name) == 64 and all(c in '0123456789abcdef' for c in name) and os.path.isfile(os.path.join(legacy_dir, name)):
                 rel = 'opt/pi-roam-cache/webview-11/' + name
-                add_file(rel)
                 legacy_summary.append({'path': rel, 'bytes': os.path.getsize(os.path.join(legacy_dir, name)), 'sha256': sha256_file(os.path.join(legacy_dir, name))})
-    if legacy_summary:
-        files.extend(legacy_summary)
+    files.extend(legacy_summary)
     # Files that are NOT already covered by finalOverlayFiles (dist/main.js) or the
     # facet cache scan (31 new worker entries under opt/pi-roam-cache/facets).
     # These 5 are the only extra payload-plan files a ledger/piUpdate integration must add.
