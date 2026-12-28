@@ -1,4 +1,4 @@
-name: Roam Pocket APK Full Rebuild CI (0.2.4 code 12)
+name: Roam Pocket APK Full Rebuild CI (0.2.4 code 13)
 
 # Standard free GitHub-hosted Linux runner only.
 # No repository secrets, release signing key, Android SDK/Gradle, or paid runner is used.
@@ -28,12 +28,12 @@ concurrency:
 
 env:
   ROAM_VERSION_NAME: "0.2.4"
-  ROAM_VERSION_CODE: "12"
+  ROAM_VERSION_CODE: "13"
   ROAM_BUILD_CHANNEL: public
-  ROAM_BASE_COMMIT: 96118a336bb176b3ae51af0d9b2f06d4068c2d15
+  ROAM_BASE_COMMIT: c7b92ad740475b683790abd3a9a924da020733ae
   EXPECTED_PAYLOAD_VERSION: roam-pocket-0.2.4-ubuntu24.04.3-node26.15.1-piroam1.12.0
   OLD_PAYLOAD_VERSION: roam-pocket-0.2.4-ubuntu24.04.3-node26.15.1-piroam1.12.0
-  OLD_PAYLOAD_SHA256: ba4a5e9073e080b79ec6a449dfb08e2fc54bfb8a0a988a285dc6ea5eae6ad2e9
+  OLD_PAYLOAD_SHA256: 2af874807d4d2e398ba7ef5ec2cde63c9ee1c080e9ec57d856e019f77b17990c
   OLD_OVERLAY_TREE_SHA256: f5bea8e3133553e1bbbe96ee2db2adea35a600fcc212769de65b8f357dcebe2f
   RELEASE_CERT_SHA256: 8c1b748d3caadce527d3a78c579135ac3436fb7a3efbd2de8aebe8e270782626
   LC_ALL: C.UTF-8
@@ -195,7 +195,7 @@ jobs:
           test -f "$APK"
           test -f "$VERIFY_LOG"
           grep -Fq "PASS  versionName 0.2.4" "$VERIFY_LOG"
-          grep -Fq "PASS  versionCode 12" "$VERIFY_LOG"
+          grep -Fq "PASS  versionCode 13" "$VERIFY_LOG"
           grep -Fq "PASS  build-meta channel=public" "$VERIFY_LOG"
           grep -Fq "VERIFICATION: PASS" "$VERIFY_LOG"
 
@@ -339,7 +339,7 @@ jobs:
 
           evidence = {
               'schema': 1,
-              'workflow': 'Roam Pocket APK Full Rebuild CI (0.2.4 code 12)',
+              'workflow': 'Roam Pocket APK Full Rebuild CI (0.2.4 code 13)',
               'sourceBaseCommit': os.environ['ROAM_BASE_COMMIT'],
               'versionName': os.environ['ROAM_VERSION_NAME'],
               'versionCode': int(os.environ['ROAM_VERSION_CODE']),
@@ -429,7 +429,7 @@ jobs:
           PAYLOAD_SHA="$(sha256sum ci-artifact/../android/dist/payload-0.2.4/roam-linux-arm64.tar.gz | awk '{print $1}')"
           OVERLAY_SHA="$(python3 -c 'import json;print(json.load(open("native-home/dist/manifest.json"))["overlayTreeSha256"])')"
           {
-            echo "workflow=Roam Pocket APK Full Rebuild CI (0.2.4 code 12)"
+            echo "workflow=Roam Pocket APK Full Rebuild CI (0.2.4 code 13)"
             echo "versionName=${ROAM_VERSION_NAME}"
             echo "versionCode=${ROAM_VERSION_CODE}"
             echo "buildChannel=${ROAM_BUILD_CHANNEL}"
@@ -452,7 +452,7 @@ jobs:
             echo "ciSigning=ephemeral-key-generated-inside-runner"
             echo "ciSignerCertSha256=${CERT}"
             echo "releaseSigning=not-present-in-ci"
-            echo "versionCodeNote=12 > previous published build11 versionCode 11 (overwrite install after release-key re-sign)"
+            echo "versionCodeNote=13 > previous published build12 versionCode 12 (overwrite install after release-key re-sign)"
           } > ci-artifact/ci-metadata.txt
           if find ci-artifact -type f \( -name '*.p12' -o -name '*.pass' -o -name '*.jks' -o -name '*.keystore' -o -name '*.pem' \) | grep -q .; then
             echo "ERROR: signing material found in CI artifact staging" >&2
@@ -474,7 +474,7 @@ jobs:
               base-commit.txt \
               ci-metadata.txt > SHA256SUMS-ci.txt )
           {
-            echo "## Roam 0.2.4 (versionCode 12) full source rebuild"
+            echo "## Roam 0.2.4 (versionCode 13) full source rebuild"
             echo ""
             echo "- source base commit: \`${ROAM_BASE_COMMIT}\`"
             echo "- CI commit: \`$(git rev-parse HEAD)\`"
@@ -491,7 +491,7 @@ jobs:
       - name: Upload CI APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: roam-pocket-0.2.4-code12-full-rebuild-apk
+          name: roam-pocket-0.2.4-code13-full-rebuild-apk
           path: ci-artifact/
           if-no-files-found: error
           retention-days: 7
@@ -501,5 +501,5 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          gh release view ci-artifact-12 >/dev/null 2>&1 || gh release create ci-artifact-12 android/dist/Roam-0.2.4.apk --prerelease --title "CI artifact 12" --notes "Temporary CI-signed build artifact"
-          gh release upload ci-artifact-12 android/dist/Roam-0.2.4.apk --clobber
+          gh release view ci-artifact-13 >/dev/null 2>&1 || gh release create ci-artifact-13 android/dist/Roam-0.2.4.apk --prerelease --title "CI artifact 13" --notes "Temporary CI-signed build artifact"
+          gh release upload ci-artifact-13 android/dist/Roam-0.2.4.apk --clobber
