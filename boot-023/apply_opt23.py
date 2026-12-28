@@ -239,13 +239,62 @@ def expected_worker_plugins(staging_root):
                 names.append('extra:' + n)
     return names
 
+def collect_legacy_webviews(port, log_path, tmp, cache_root):
+    """Warm the old-WebView cache with the exact transformed responses the staging
+    server serves for an old Chromium user agent. Only public page assets are read."""
+    import urllib.request
+    import re
+    import concurrent.futures
+    base = f'http://127.0.0.1:{port}'
+    ua = 'Mozilla/5.0 (Linux; Android 10) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/76.0.3794.0 Mobile Safari/537.36'
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    def fetch(path, timeout=90):
+        req = urllib.request.Request(base + path, headers={'User-Agent': ua})
+        with opener.open(req, timeout=timeout) as r:
+            return r.read()
+    html = fetch('/').decode('utf-8', 'replace')
+    urls = sorted(set(re.findall(r'(?:src|href)="(/_chord/web/[^"?]+\.(?:js|css))"', html)))
+    owner = re.search(r'http://127\.0\.0\.1:%d/(_pi-roam/sign-in/owner/?#\S+)' % port,
+                      open(log_path, encoding='utf-8', errors='replace').read())
+    if owner:
+        try:
+            fetch('/' + owner.group(1).lstrip('/'))
+        except Exception:
+            pass
+    if not urls:
+        raise RuntimeError('legacy webview prewarm: no page assets found')
+    def one(u): return len(fetch(u))
+    with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
+        pool.map(one, urls)
+    src = os.path.join(tmp, 'home/.pi/roam/cache/webview-11')
+    if not os.path.isdir(src):
+        raise RuntimeError('legacy webview prewarm produced no cache')
+    dest = os.path.join(cache_root, 'webview-11')
+    if os.path.isdir(dest):
+        shutil.rmtree(dest)
+    os.makedirs(dest)
+    count = 0
+    total = 0
+    for name in sorted(os.listdir(src)):
+        if not re.fullmatch(r'[0-9a-f]{64}', name):
+            raise RuntimeError('legacy webview cache has unexpected file: ' + name)
+        data = open(os.path.join(src, name), 'rb').read()
+        for bad in (b'/tmp/', b'rb23-worker', b'/root/.pots/', b'owner/#'):
+            if bad in data:
+                raise RuntimeError('legacy webview cache contains suspicious content: ' + name)
+        open(os.path.join(dest, name), 'wb').write(data)
+        count += 1
+        total += len(data)
+    return {'assets': len(urls), 'files': count, 'bytes': total}
+
 def prewarm_workers(staging_root, cache_root, args):
     fdir = os.path.join(cache_root, 'facets')
     before = facet_inventory(cache_root)
     existing_kinds = count_kinds(fdir)
     expected = expected_worker_plugins(staging_root)
     expected_n = len(expected)
-    if existing_kinds.get('worker', 0) >= expected_n and args.skip_worker_if_present:
+    if (existing_kinds.get('worker', 0) >= expected_n and args.skip_worker_if_present
+            and os.path.isdir(os.path.join(cache_root, 'webview-11'))):
         print(f'[fast23] worker facets already present: {existing_kinds.get("worker",0)}/{expected_n}')
         return {'skipped': True, 'before': len(before), 'counts': existing_kinds, 'expectedWorkers': expected_n}
     node_dir = os.path.dirname(args.node)
@@ -307,6 +356,10 @@ def prewarm_workers(staging_root, cache_root, args):
                 if ready:
                     break
                 time.sleep(0.05)
+            legacy = None
+            if ready:
+                legacy = collect_legacy_webviews(port, log_path, tmp, cache_root)
+                print('[fast23] legacy webview assets: ' + json.dumps(legacy), flush=True)
         finally:
             try: os.killpg(proc.pid, signal.SIGTERM)
             except Exception: pass
@@ -358,6 +411,7 @@ def prewarm_workers(staging_root, cache_root, args):
             'added': added, 'changed': changed, 'counts': kinds,
             'expectedWorkers': expected_n, 'workerPlugins': expected,
             'bootMs': boot_ms, 'workerFirstBuildLog': [l for l in log.splitlines() if l.startswith('[facet-cache')][-8:],
+            'legacyWebview': legacy,
         }
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
@@ -430,6 +484,16 @@ def main():
     if not worker.get('skipped'):
         for rel in worker.get('added', []):
             add_file(os.path.join('opt/pi-roam-cache/facets', rel))
+    legacy_dir = os.path.join(cache_root, 'webview-11')
+    legacy_summary = []
+    if os.path.isdir(legacy_dir):
+        for name in sorted(os.listdir(legacy_dir)):
+            if len(name) == 64 and all(c in '0123456789abcdef' for c in name) and os.path.isfile(os.path.join(legacy_dir, name)):
+                rel = 'opt/pi-roam-cache/webview-11/' + name
+                add_file(rel)
+                legacy_summary.append({'path': rel, 'bytes': os.path.getsize(os.path.join(legacy_dir, name)), 'sha256': sha256_file(os.path.join(legacy_dir, name))})
+    if legacy_summary:
+        files.extend(legacy_summary)
     # Files that are NOT already covered by finalOverlayFiles (dist/main.js) or the
     # facet cache scan (31 new worker entries under opt/pi-roam-cache/facets).
     # These 5 are the only extra payload-plan files a ledger/piUpdate integration must add.

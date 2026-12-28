@@ -11,6 +11,7 @@ payload-manifest.json, and can stream-verify them against a payload archive
 or an APK's embedded payload — including the real bytes of dist/main.js
 (both patch markers + patch fragments) and the environment plugin new source.
 """
+import re
 import argparse
 import gzip
 import hashlib
@@ -46,6 +47,10 @@ FAST23_NEEDLE_FACET = b"facet-cache-23.mjs"
 FAST23_NEEDLE_WORKER = b"PI_ROAM_PREWARM_WORKER23"
 FAST23_MAX_FILES = 6000
 FAST23_MAX_BYTES = 64 * 1024 * 1024
+WEBVIEW_DIR = "opt/pi-roam-cache/webview-11"
+WEBVIEW_FILE_RE = re.compile(r"^[0-9a-f]{64}$")
+WEBVIEW_MAX_FILES = 600
+WEBVIEW_MAX_BYTES = 24 * 1024 * 1024
 
 APPLY_OPT_MARK_BASE = "/* pi-roam-base-cache-v1 */"
 APPLY_OPT_MARK_FACET = "/* pi-roam-facet-cache-opt-v1 */"
@@ -724,6 +729,7 @@ def cmd_record(args):
         f23_map = {}
         seen_main23 = False
         facets_in_summary = set()
+        webview_files = []
         for f in f23_files:
             if not isinstance(f, dict):
                 die("bad apply-opt23 file entry")
@@ -752,7 +758,15 @@ def cmd_record(args):
                     die("apply-opt23 worker facet does not match staged facets cache: " + p)
                 facets_in_summary.add(p)
                 continue
+            if p.startswith(WEBVIEW_DIR + "/") and WEBVIEW_FILE_RE.match(p.rsplit("/", 1)[-1]):
+                if p in f23_map:
+                    die("duplicate apply-opt23 webview file: " + p)
+                f23_map[p] = {"path": p, "bytes": b, "sha256": h}
+                webview_files.append(p)
+                continue
             die("apply-opt23 file outside allowed fast23 paths: " + p)
+        if len(webview_files) > WEBVIEW_MAX_FILES or sum(f23_map[p]["bytes"] for p in webview_files) > WEBVIEW_MAX_BYTES:
+            die("apply-opt23 webview cache exceeds caps: files=%d" % len(webview_files))
         if not seen_main23:
             die("apply-opt23 files missing main.js")
         for req in allowed_mods:
@@ -1068,8 +1082,8 @@ def validate_apply_opt23(m, final_map, require_prewarm, cache_map, apply_files):
     if len(added_paths) != len(added):
         die("applyOpt23 worker.added duplicates")
     files = a23.get("files")
-    if not isinstance(files, list) or len(files) != 5:
-        die("applyOpt23 files must be exactly the 5 fast23 plan files (main.js in overlay, worker facets in prewarm cache): %r" % (
+    if not isinstance(files, list) or len(files) < 5:
+        die("applyOpt23 files must include the 5 fast23 plan files (main.js in overlay, worker facets in prewarm cache): %r" % (
             len(files) if isinstance(files, list) else files,))
     if sum(int(f.get("bytes", -1)) for f in files) > FAST23_MAX_BYTES:
         die("applyOpt23 files exceed byte cap")
@@ -1084,14 +1098,17 @@ def validate_apply_opt23(m, final_map, require_prewarm, cache_map, apply_files):
         if (not p or p.startswith("/") or ".." in p.split("/") or len(h) != 64
                 or not isinstance(b, int) or b < 0):
             die("bad applyOpt23 file entry: %r" % (p,))
-        if p not in allowed_mods:
-            die("applyOpt23 file outside the 5 plan files: " + p)
+        if p not in allowed_mods and not (p.startswith(WEBVIEW_DIR + "/") and WEBVIEW_FILE_RE.match(p.rsplit("/", 1)[-1])):
+            die("applyOpt23 file outside the 5 plan files and webview cache: " + p)
         if p in afmap or p in final_map or p in (cache_map or {}) or p in (apply_files or {}):
             die("duplicate/overlapping applyOpt23 file path: " + p)
         afmap[p] = {"path": p, "bytes": b, "sha256": h}
     for req in allowed_mods:
         if req not in afmap:
             die("applyOpt23 files missing required path: " + req)
+    webview_files = [p for p in afmap if p.startswith(WEBVIEW_DIR + "/")]
+    if len(webview_files) > WEBVIEW_MAX_FILES or sum(afmap[p]["bytes"] for p in webview_files) > WEBVIEW_MAX_BYTES:
+        die("applyOpt23 webview cache exceeds caps: files=%d" % len(webview_files))
     if afmap[FAST23_MANIFEST]["sha256"] != base.get("manifestSha256"):
         die("applyOpt23 manifestSha256 does not match files entry")
     if (afmap[FAST23_PACK]["sha256"] != base.get("packSha256")

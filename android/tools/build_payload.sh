@@ -535,7 +535,7 @@ for f in files:
         print('bad applyOpt23 file entry:', p); sys.exit(1)
     if p in paths: print('duplicate applyOpt23 path:', p); sys.exit(1)
     paths.add(p)
-    if not (p=='opt/pi-roam/dist/main.js' or p in ('opt/pi-roam-cache/fast23/state.mjs','opt/pi-roam-cache/fast23/base_loader23.mjs','opt/pi-roam-cache/fast23/manifest.json','opt/pi-roam-cache/fast23/base.pack','opt/pi-roam-cache/facet-cache-23.mjs') or p in facet_set):
+    if not (p=='opt/pi-roam/dist/main.js' or p in ('opt/pi-roam-cache/fast23/state.mjs','opt/pi-roam-cache/fast23/base_loader23.mjs','opt/pi-roam-cache/fast23/manifest.json','opt/pi-roam-cache/fast23/base.pack','opt/pi-roam-cache/facet-cache-23.mjs') or p in facet_set or (p.startswith('opt/pi-roam-cache/webview-11/') and len(p.rsplit('/',1)[-1])==64 and all(c in '0123456789abcdef' for c in p.rsplit('/',1)[-1]))):
         print('applyOpt23 file outside allowed paths:', p); sys.exit(1)
     full=os.path.join(staging,p)
     if not os.path.isfile(full) or os.path.getsize(full)!=b or sha(full)!=h:
