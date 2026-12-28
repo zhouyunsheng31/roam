@@ -33,8 +33,8 @@ require("ensureInstantView" not in main_activity and "instant-start" not in buil
         and "assets/instant" not in build and "INSTANT_UI" not in preflight,
         "no bundled instant launcher or second startup WebView")
 home = read("../native-home/overlay-src/plugins/home/home-app.tsx")
-require("RoamLoading" not in home and "data-roam-home-wait" in home,
-        "Home reports pending data without a second splash")
+require("RoamLoading" not in home and "data-roam-home-wait" not in home and "<Launcher " in home and "data-roam-layout=" in home,
+        "Home renders the app registry independently of shared state")
 loading = main_activity.split("private View buildLoadingLayer", 1)[1].split("private View buildFailureLayer", 1)[0]
 require('makeButton("复制日志"' in loading and 'copyDiagnosticReport()' in loading
         and 'startupLog.report()' in main_activity and 'observeFirstPage(view,' in main_activity,

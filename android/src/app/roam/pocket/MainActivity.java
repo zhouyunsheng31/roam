@@ -115,8 +115,7 @@ public class MainActivity extends Activity {
     private LinearLayout loadingActions;
     private int pageLoadSeq;
     private static final String[] PAGE_STAGES = {
-            "web-empty", "home-list", "home-record-missing", "home-state", "legacy-home-loading",
-            "home-rendered", "coding-rendered", "sign-in", "page-content"
+            "web-empty", "home-rendered", "coding-rendered", "sign-in", "page-content"
     };
     private FrameLayout failureLayer;
     private TextView failureTitle;
@@ -1782,7 +1781,7 @@ public class MainActivity extends Activity {
     }
 
     // onPageFinished only means the document loaded. Keep the native controls
-    // usable while React waits for the workspace and desktop state.
+    // usable until the active app has rendered.
     private void finishWebPageLoad(WebView view) {
         if (view != webView || pageFailed || !webLoaded) return;
         if (webShown) {
@@ -1802,13 +1801,10 @@ public class MainActivity extends Activity {
             runtime.startupLog.record(PAGE_STAGES[stage]);
             long elapsed = nowUptime() - since;
             // Non-Home routes (login, errors, settings) do not carry a launcher marker.
-            if ((stage >= 5 && stage <= 7) || (stage == 8 && elapsed >= 1000)) {
+            if ((stage >= 1 && stage <= 3) || (stage == 4 && elapsed >= 1000)) {
                 revealPage(view);
                 return;
             }
-            if (stage == 1) loadingStageText.setText("正在读取桌面列表…");
-            else if (stage == 2) loadingStageText.setText("尚未找到桌面记录");
-            else if (stage == 3 || stage == 4) loadingStageText.setText("正在等待桌面数据…");
             main.postDelayed(() -> observeFirstPage(view, seq, since), elapsed < 5000 ? 200 : 1000);
         });
     }

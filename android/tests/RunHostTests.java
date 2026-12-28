@@ -82,12 +82,12 @@ public final class RunHostTests {
         testDiagnosticReport();
         StartupLog log = new StartupLog();
         log.record("activity-create");
-        log.record("home-list");
-        log.record("home-list");
+        log.record("web-empty");
+        log.record("web-empty");
         log.record("http://127.0.0.1/owner/#SECRET");
         String waiting = log.report();
-        check(waiting.contains("activity-create") && waiting.contains("home-list")
-                && waiting.indexOf("home-list") == waiting.lastIndexOf("home-list")
+        check(waiting.contains("activity-create") && waiting.contains("web-empty")
+                && waiting.indexOf("web-empty") == waiting.lastIndexOf("web-empty")
                 && !waiting.contains("SECRET"), "copy during startup: fixed events without URLs or repeated polls");
         log.record("web-error code=-2");
         log.record("retry");
@@ -2050,9 +2050,9 @@ public final class RunHostTests {
                 + "}\n"
                 + "run('piProbe', (out) => { const m = JSON.parse(out); return m.d === true && m.p === true && m.v === '12' && m.h === 'abc' && m.pg === 1 && m.ai === 'working' && m.c === true && m.inp === true && m.send === true; });\n"
                 + "const probe = new vm.Script(fs.readFileSync(path.join(dir,'startupStage.js'),'utf8'));\n"
-                + "for (const [marker,expected] of [['list',1],['missing',2],['state',3],['legacy',4],['home',5],['coding',6],['empty',0]]) {\n"
+                + "for (const [marker,expected] of [['home',1],['coding',2],['empty',0],['shell',0]]) {\n"
                 + "  const ctx=env(); ctx.location={pathname:'/'}; ctx.document.body.innerText='';\n"
-                + "  ctx.document.querySelector=s=>s==='[data-roam-home-wait]'&&expected>0&&expected<4?{getAttribute:()=>marker}:s==='[data-roam-loading]'&&marker==='legacy'||s.includes('[data-roam-home-app]')&&marker==='home'||s==='[data-coding-app]'&&marker==='coding';\n"
+                + "  ctx.document.querySelector=s=>s.includes('[data-roam-launcher][data-ready=')&&marker==='home'||s.includes('[data-roam-home-app]')&&marker==='shell'||s==='[data-coding-app]'&&marker==='coding';\n"
                 + "  if(probe.runInContext(ctx)!==expected)throw new Error('startup stage '+marker);\n"
                 + "}\n"
                 + "run('desktopReady', (out) => out === true);\n"

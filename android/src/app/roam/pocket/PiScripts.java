@@ -65,14 +65,12 @@ public final class PiScripts {
     /** Only fixed stage codes cross the native logging boundary. */
     public static String startupStageJs() {
         return "(function(){"
-                + "var wait=document.querySelector('[data-roam-home-wait]');"
-                + "if(wait){var stage=wait.getAttribute('data-roam-home-wait');"
-                + "return stage==='list'?1:stage==='missing'?2:3;}"
-                + "if(document.querySelector('[data-roam-loading]'))return 4;"
-                + "if(document.querySelector('[data-roam-home-app],[data-roam-launcher]'))return 5;"
-                + "if(document.querySelector('[data-coding-app]'))return 6;"
-                + "if(location.pathname.indexOf('/_pi-roam/sign-in/')===0)return 7;"
-                + "return document.body&&document.body.innerText.trim()?8:0;})()";
+                + "var home=document.querySelector('[data-roam-launcher][data-ready=\"true\"]');"
+                + "if(home)return 1;"
+                + "if(document.querySelector('[data-coding-app]'))return 2;"
+                + "if(location.pathname.indexOf('/_pi-roam/sign-in/')===0)return 3;"
+                + "if(document.querySelector('[data-roam-home-app]'))return 0;"
+                + "return document.body&&document.body.innerText.trim()?4:0;})()";
     }
 
     public static String desktopReadyJs() {

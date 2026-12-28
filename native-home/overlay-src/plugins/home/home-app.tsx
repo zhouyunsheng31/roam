@@ -5,11 +5,7 @@
 
 import { PI_WORKSPACE, type ViewId, type WorkspaceId } from "@earendil-works/pi-roam/v1";
 import { CodingApp } from "@earendil-works/pi-roam/v1/coding";
-import {
-	ErrorLine,
-	NotAvailable,
-	useWorkspace,
-} from "@earendil-works/pi-roam/v1/web";
+import { useMe, useWorkspace } from "@earendil-works/pi-roam/v1/web";
 import { SessionWorkspace } from "@earendil-works/pi-roam/v1/sessions";
 import {
 	Apps,
@@ -50,7 +46,10 @@ import { desktopStateFingerprint } from "./fingerprint.ts";
 import styles from "./roam-home.module.css";
 import { codingIconRect, dockRect, openCodingFrom } from "./home-transition.ts";
 
-/** What the launcher state part of the shared thing reads. */
+
+// Only a confirmed layout may seed a later visit in this page. Never write a
+// provisional layout back over the user's state, even if a hold finishes mid-click.
+const lastLayout = new Map<string, LauncherState>();
 const STATE_READ = ["version", "theme", "avatar", "themeColor", "wallpaper", "pages", "apps"] as const;
 
 declare global {
@@ -118,6 +117,8 @@ export function HomeAppView(_props: AppProps) {
 	const text = useMessageText();
 	const href = useLinkHref();
 	const registry = useRegistry(Apps);
+	const me = useMe();
+	const person = me?.kind === "person" ? me.person : undefined;
 	const links = useLinks();
 
 	// Remember the last real Coding session on this device; opening Coding from Home returns to it if Pi still
@@ -232,6 +233,7 @@ export function HomeAppView(_props: AppProps) {
 	useEffect(() => {
 		if (state === undefined) return;
 		const next = toLauncherState(state);
+		if (person !== undefined) lastLayout.set(person, next);
 		if (loadedRef.current === null) {
 			loadedRef.current = next;
 			return;
@@ -241,7 +243,7 @@ export function HomeAppView(_props: AppProps) {
 			loadedRef.current = next;
 			setExternalRev((rev) => rev + 1);
 		}
-	}, [state]);
+	}, [state, person]);
 
 	const publish = useCallback((pub: PublicDesktopState | null) => {
 		publicRef.current = pub;
@@ -404,16 +406,19 @@ export function HomeAppView(_props: AppProps) {
 		enqueueObserve(observedApps);
 	}, [state, observedApps, observedKey, enqueueObserve]);
 
-	const store = useMemo<LauncherStore>(
-		() => ({
-			load: () => {
-				const cur = stateRef.current;
-				return cur === undefined ? null : toLauncherState(cur);
-			},
-			save: (next) => save(next),
-		}),
-		[save],
-	);
+	// The app registry drives Home. Personalization is a background subscription,
+	// not a prerequisite for launching an app. Only live snapshots can be saved.
+	const synced = state !== undefined;
+	const store = useMemo<LauncherStore>(() => {
+		if (!synced) return {
+			load: () => person === undefined ? null : lastLayout.get(person) ?? null,
+			save: () => { throw new Error("桌面设置尚未同步"); },
+		};
+		return {
+			load: () => stateRef.current === undefined ? null : toLauncherState(stateRef.current),
+			save,
+		};
+	}, [synced, person, save]);
 
 	const apps = useMemo<readonly LauncherApp[]>(() => {
 		const registered = registry === undefined ? [] : [...registry.byId.values()];
@@ -530,27 +535,16 @@ export function HomeAppView(_props: AppProps) {
 			store,
 			openApp,
 			openProgramming,
-			onAvatarChange,
-			onStateChange,
+			onAvatarChange: synced ? onAvatarChange : undefined,
+			onStateChange: synced ? onStateChange : undefined,
 			aiStatus,
 		}),
-		[apps, store, openApp, openProgramming, onAvatarChange, onStateChange, aiStatus],
+		[apps, store, openApp, openProgramming, synced, onAvatarChange, onStateChange, aiStatus],
 	);
 
-	// useThing with no id stays loading indefinitely. Inspect the list itself before the hold.
-	if (piHold.kind === "unavailable") return <NotAvailable />;
-	if (piHold.kind === "failed") return <ErrorLine text={piHold.error} />;
-	if (listed.kind === "unavailable") return <NotAvailable />;
-	if (listed.kind === "failed") return <ErrorLine text={listed.error} />;
-	if (listed.kind !== "ready") return <span hidden data-roam-home-wait="list" />;
-	if (listedRow === undefined) return <span hidden data-roam-home-wait="missing" />;
-	if (stateHold.kind === "unavailable") return <NotAvailable />;
-	if (stateHold.kind === "failed") return <ErrorLine text={stateHold.error} />;
-	if (state === undefined) return <span hidden data-roam-home-wait="state" />;
-
 	return (
-		<div className={styles.root} data-roam-home-app="">
-			<Launcher key={externalRev} host={host} className={styles.launcher} />
+		<div className={styles.root} data-roam-home-app="" data-roam-layout={synced ? "synced" : "local"}>
+			<Launcher key={synced ? `shared:${externalRev}` : "local"} host={host} className={styles.launcher} />
 		</div>
 	);
 }
