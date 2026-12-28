@@ -89,6 +89,11 @@ public final class RunHostTests {
         check(waiting.contains("activity-create") && waiting.contains("web-empty")
                 && waiting.indexOf("web-empty") == waiting.lastIndexOf("web-empty")
                 && !waiting.contains("SECRET"), "copy during startup: fixed events without URLs or repeated polls");
+        log.browserError(42, "SyntaxError: Unexpected token SECRET http://127.0.0.1/");
+        log.browserError(9, "SECRET is not a function");
+        log.browserError(0, null);
+        check(log.report().contains("line=42 kind=syntax") && log.report().contains("line=9 kind=missing-method")
+                && !log.report().contains("SECRET"), "only fixed browser error codes are copied");
         log.record("web-error code=-2");
         log.record("retry");
         log.record("home-rendered");

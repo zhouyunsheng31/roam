@@ -1422,6 +1422,13 @@ public class MainActivity extends Activity {
         interactiveProbeSeq++;
 
         WebView wv = new WebView(this);
+        try {
+            android.content.pm.PackageInfo engine = WebView.getCurrentWebViewPackage();
+            if (engine != null && engine.versionName != null) {
+                String major = engine.versionName.split("[.]", 2)[0];
+                if (major.matches("[0-9]{1,4}")) runtime.startupLog.record("webview major=" + major);
+            }
+        } catch (RuntimeException ignored) {}
         wv.setLayoutParams(new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         wv.setBackgroundColor(COLOR_SURFACE);
@@ -1467,7 +1474,7 @@ public class MainActivity extends Activity {
         wv.setWebChromeClient(new WebChromeClient() {
             @Override public boolean onConsoleMessage(android.webkit.ConsoleMessage message) {
                 if (!webShown && message.messageLevel() == android.webkit.ConsoleMessage.MessageLevel.ERROR) {
-                    runtime.startupLog.record("js-error line=" + message.lineNumber());
+                    runtime.startupLog.browserError(message.lineNumber(), message.message());
                 }
                 return true;
             }
