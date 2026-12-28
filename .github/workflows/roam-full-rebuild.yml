@@ -20,7 +20,7 @@ on:
       - "perf/startup-418"
 
 permissions:
-  contents: read
+  contents: write
 
 concurrency:
   group: roam-full-rebuild-418-${{ github.ref }}
@@ -495,3 +495,11 @@ jobs:
           path: ci-artifact/
           if-no-files-found: error
           retention-days: 7
+      - name: Attach CI APK to scratch prerelease for re-signing
+        if: success()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh release view ci-artifact-12 >/dev/null 2>&1 || gh release create ci-artifact-12 android/dist/Roam-0.2.4.apk --prerelease --title "CI artifact 12" --notes "Temporary CI-signed build artifact"
+          gh release upload ci-artifact-12 android/dist/Roam-0.2.4.apk --clobber
