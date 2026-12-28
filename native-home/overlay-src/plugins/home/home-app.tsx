@@ -469,12 +469,8 @@ export function HomeAppView(_props: AppProps) {
 	const openCoding = useCallback(
 		(origin: "dock" | "icon") => {
 			// Coding opens from the clicked Dock/icon rect: the real page grows upward out of that spot and Back
-			// returns to Home because this is an ordinary history step.
-			try {
-				document.documentElement.dataset.roamFromHome = "programming";
-			} catch {
-				// ignore
-			}
+			// returns to Home because this is an ordinary history step. openCodingFrom marks the CSS-rise fallback
+			// only when it does not use a View Transition, so the entry animation never plays twice.
 			const fromStorage = lastPresent && lastSession !== null ? (lastSession as WorkspaceId) : null;
 			const target = fromStorage ?? (latestSession as WorkspaceId | null);
 			const navigateToCoding = () => {

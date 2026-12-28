@@ -138,14 +138,27 @@ function waitForCodingReady(timeout = 900): Promise<void> {
 	});
 }
 
+/**
+ * The CSS-rise fallback: mark the page before navigating so the Coding frame plays its one-shot rise animation.
+ * Never used when a View Transition drives the opening — that rise is the View Transition itself.
+ */
+function navigateWithCssRise(navigateToCoding: () => void): void {
+	document.documentElement.dataset.roamFromHome = "programming";
+	navigateToCoding();
+}
+
 /** Navigate to Coding, letting the real page slide up smoothly from the bottom (old desktop stays still). */
 export function openCodingFrom(rect: OriginRect | null, navigateToCoding: () => void): void {
 	const root = document.documentElement;
+	// One entry animation only: clear any marker before choosing the path, and never leave one behind when a
+	// View Transition (or an ignored overlapping click) handles the opening. A marker left during a View Transition
+	// makes `.app[data-roam-came-from="home"]` restart its CSS rise when `data-roam-vt` is cleared at the end.
+	delete root.dataset.roamFromHome;
 	if (root.dataset.roamVt === "open" || root.dataset.roamVt === "close") return;
 	captureHomeWall();
 	const canAnimate = rect !== null && window.innerWidth < 768;
 	if (!canAnimate) {
-		navigateToCoding();
+		navigateWithCssRise(navigateToCoding);
 		return;
 	}
 	saveOrigin(rect);
@@ -161,7 +174,7 @@ export function openCodingFrom(rect: OriginRect | null, navigateToCoding: () => 
 	).startViewTransition;
 	if (reduced || typeof start !== "function") {
 		// Fallback below md: the real Home unmounts first; the page itself rises with the CSS animation.
-		navigateToCoding();
+		navigateWithCssRise(navigateToCoding);
 		return;
 	}
 	setOriginVars(rect);
@@ -175,7 +188,7 @@ export function openCodingFrom(rect: OriginRect | null, navigateToCoding: () => 
 	} catch {
 		delete root.dataset.roamVt;
 		clearOriginVars();
-		navigateToCoding();
+		navigateWithCssRise(navigateToCoding);
 		return;
 	}
 	Promise.resolve(transition.ready).catch(() => {});

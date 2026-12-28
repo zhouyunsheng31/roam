@@ -112,8 +112,3 @@
 	position: relative;
 	z-index: 1;
 }
-
-/* The view transition drives the opening itself; keep the old CSS rise off while it runs. */
-:global(html[data-roam-vt]) [data-coding-app][data-roam-came-from] {
-	animation: none !important;
-}
