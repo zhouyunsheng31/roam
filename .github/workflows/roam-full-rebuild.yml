@@ -1,0 +1,493 @@
+name: Roam Pocket APK Full Rebuild CI (0.2.4 code 9)
+
+# Standard free GitHub-hosted Linux runner only.
+# No repository secrets, release signing key, Android SDK/Gradle, or paid runner is used.
+# The CI APK is signed by android/build.sh with a throwaway per-run key generated inside
+# the runner. The published release signing key is never present in CI.
+#
+# Full source rebuild (no preserved/reused payload):
+#   1. native-home/build.sh rebuilds native-home/runtime + native-home/dist overlay
+#   2. android/build.sh runs tools/build_payload.sh to rebuild the complete Linux arm64
+#      payload from that fresh runtime (Ubuntu 24.04.3 + Node 26.15.1 + Pi Roam 1.12.0
+#      + boot-perf/hot-apply/boot-022/boot-023 staging transforms)
+#   3. the new payload is packed into the new APK
+# No published APK is downloaded and ROAM_SKIP_PAYLOAD is never set.
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - "ci/roam-0.2.4-rebuild391"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: roam-full-rebuild-391-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  ROAM_VERSION_NAME: "0.2.4"
+  ROAM_VERSION_CODE: "9"
+  ROAM_BUILD_CHANNEL: public
+  ROAM_BASE_COMMIT: c76f8b9506df1d5bfcf39c913fc513b436a316c4
+  EXPECTED_PAYLOAD_VERSION: roam-pocket-0.2.4-ubuntu24.04.3-node26.15.1-piroam1.12.0
+  OLD_PAYLOAD_VERSION: roam-pocket-0.2.3-ubuntu24.04.3-node26.15.1-piroam1.12.0
+  OLD_PAYLOAD_SHA256: f3dc015d663406b7432779ae4efd926cbc72ab75a38cf89c2dd0e6eb3339949e
+  OLD_OVERLAY_TREE_SHA256: 04dfe759f8d53c8a64b09d63f501fd7491d909ca3decc4dd60ab545911af9d39
+  RELEASE_CERT_SHA256: 8c1b748d3caadce527d3a78c579135ac3436fb7a3efbd2de8aebe8e270782626
+  LC_ALL: C.UTF-8
+
+jobs:
+  build:
+    name: Full rebuild native-home + Linux payload + APK (standard ubuntu-latest)
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+
+      - name: Verify clean source tree and source baseline
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -z "$(git status --porcelain)"
+          BASE="$(git rev-parse "${ROAM_BASE_COMMIT}^{commit}")"
+          HEAD_SHA="$(git rev-parse HEAD)"
+          test "$(git merge-base HEAD "$BASE")" = "$BASE"
+          CHANGED="$(git diff --name-only "$BASE"..HEAD)"
+          printf 'base=%s\nhead=%s\nchanged_since_base:\n%s\n' "$BASE" "$HEAD_SHA" "$CHANGED"
+          test "$CHANGED" = ".github/workflows/roam-full-rebuild.yml"
+          git log --oneline -3
+
+      - name: Install Node.js 26.15.1 (linux-x64, pinned SHA-256)
+        shell: bash
+        run: |
+          set -euo pipefail
+          NODE_VERSION="26.15.1"
+          NODE_SHA256="382e7f8a496c242fcfa2063d23d7904cb5b0629a6cb059e26548f047511e41ae"
+          ARCHIVE="$RUNNER_TEMP/node-v${NODE_VERSION}-linux-x64.tar.xz"
+          DEST="$RUNNER_TEMP/node-v${NODE_VERSION}-linux-x64"
+          rm -rf "$DEST" "$ARCHIVE"
+          curl -fsSL --retry 3 --connect-timeout 15 --max-time 300 \
+            -o "$ARCHIVE" "https://nodejs.org/dist/v${NODE_VERSION}/node-v${NODE_VERSION}-linux-x64.tar.xz"
+          printf '%s  %s\n' "$NODE_SHA256" "$ARCHIVE" | sha256sum -c -
+          tar -xJf "$ARCHIVE" -C "$RUNNER_TEMP"
+          rm -f "$ARCHIVE"
+          echo "$DEST/bin" >> "$GITHUB_PATH"
+          echo "NODE26=$DEST/bin/node" >> "$GITHUB_ENV"
+          "$DEST/bin/node" --version
+          "$DEST/bin/npm" --version
+
+      - name: Check host prerequisites
+        shell: bash
+        run: |
+          set -euo pipefail
+          uname -a
+          df -h /
+          free -h
+          java -version
+          javac -version
+          python3 --version
+          tar --version | head -n1
+          for bin in bash curl unzip zip tar xz gzip python3 openssl keytool java javac jar sha256sum dpkg-deb file readelf strings cmp; do
+            command -v "$bin" >/dev/null 2>&1 || { echo "missing host tool: $bin" >&2; exit 1; }
+          done
+          "$NODE26" --version
+          "$(dirname "$NODE26")/npm" --version
+
+      - name: Restore dependency cache only (never payloads or build outputs)
+        uses: actions/cache@v4
+        with:
+          path: |
+            native-home/.cache/pi-roam-1.12.0.tgz
+            native-home/.cache/pi-roam-1.12.0-deps
+            android/.cache/tools
+            android/.cache/dl
+          key: roam-full-rebuild-391-deps-v1-${{ runner.os }}-${{ hashFiles('DEPENDENCIES.md', 'native-home/build.sh', 'android/build.sh', 'android/tools/build_payload.sh') }}
+          restore-keys: |
+            roam-ci-024-8-v1-${{ runner.os }}-
+            roam-full-rebuild-391-deps-v1-${{ runner.os }}-
+
+      - name: Guard fresh rebuild (no reused payload or build output present)
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -z "${ROAM_SKIP_PAYLOAD:-}"
+          for p in native-home/runtime native-home/dist android/dist android/.signing; do
+            if [ -e "$p" ]; then
+              echo "ERROR: stale build output present before build: $p" >&2
+              exit 1
+            fi
+          done
+          test ! -e android/dist/payload-0.2.4/roam-linux-arm64.tar.gz
+          grep -q 'data-roam-home-wait' native-home/overlay-src/plugins/home/home-app.tsx
+          grep -q 'copyStartupLog' native-home/overlay-src/plugins/home/settings-app.tsx
+          if grep -q 'RoamLoading\|roam-loading-slide' native-home/overlay-src/plugins/home/home-app.tsx native-home/overlay-src/plugins/home/roam-home.module.css; then
+            echo "ERROR: old native-home loading screen still present in source" >&2
+            exit 1
+          fi
+          echo "PASS  fresh build workspace: no existing runtime/overlay/dist/payload; source has new wait markers and settings copyStartupLog entry"
+          sha256sum \
+            native-home/overlay-src/plugins/home/home-app.tsx \
+            native-home/overlay-src/plugins/home/settings-app.tsx \
+            native-home/overlay-src/plugins/home/roam-home.module.css
+
+      - name: Build native-home runtime and overlay from source
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd native-home
+          ./build.sh
+          cd ..
+          python3 - <<'PY'
+          import json
+          m = json.load(open('native-home/dist/manifest.json', encoding='utf-8'))
+          assert m['base']['package'] == '@earendil-works/pi-roam'
+          assert m['base']['version'] == '1.12.0'
+          assert m['base']['tarballSha256'] == 'eda59f1b29dae416a39db9d6ce753ef80c1636cb8712a05e5c524ce376de2a41'
+          files = m.get('files', [])
+          assert files, 'empty native-home overlay manifest'
+          print(f"native-home rebuilt from source: files={len(files)} overlayTreeSha256={m['overlayTreeSha256']} launcherUiSnapshotSha256={m['launcherUiSnapshotSha256']} builtAt={m.get('builtAt')}")
+          assert m['overlayTreeSha256']
+          PY
+          test -f native-home/dist/pi-roam-overlay/plugins/home/home-app.tsx
+          test -f native-home/dist/pi-roam-overlay/plugins/home/settings-app.tsx
+
+      - name: Preflight overlay manifest, pins, and boot-023 prerequisites
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd android
+          ./tools/preflight_overlay.sh
+
+      - name: Build fresh Linux payload and APK with ephemeral CI test key
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -z "${ROAM_SKIP_PAYLOAD:-}"
+          test ! -e android/dist/payload-0.2.4/roam-linux-arm64.tar.gz
+          test ! -e android/dist/Roam-0.2.4.apk
+          cd android
+          # build.sh WITHOUT ROAM_SKIP_PAYLOAD: tools/build_payload.sh builds a new
+          # payload-0.2.4 archive from native-home/runtime and source, then packs it.
+          # build.sh generates a throwaway local test keystore under android/.signing.
+          ./build.sh
+          ./verify.sh dist/Roam-0.2.4.apk
+          test -f dist/payload-0.2.4/roam-linux-arm64.tar.gz
+          test -f dist/payload-0.2.4/payload-manifest.json
+          ls -l dist/payload-0.2.4 dist/Roam-0.2.4.apk
+
+      - name: Verify fresh build content inside APK (new payload, new native-home, new dex)
+        shell: bash
+        run: |
+          set -euo pipefail
+          APK="android/dist/Roam-0.2.4.apk"
+          VERIFY_LOG="android/dist/verification-0.2.4.txt"
+          OUT="$RUNNER_TEMP/apk-rebuild-check"
+          EVIDENCE_FILE="$RUNNER_TEMP/rebuild-evidence.json"
+          rm -rf "$OUT"
+          mkdir -p "$OUT"
+          test -f "$APK"
+          test -f "$VERIFY_LOG"
+          grep -Fq "PASS  versionName 0.2.4" "$VERIFY_LOG"
+          grep -Fq "PASS  versionCode 9" "$VERIFY_LOG"
+          grep -Fq "PASS  build-meta channel=public" "$VERIFY_LOG"
+          grep -Fq "VERIFICATION: PASS" "$VERIFY_LOG"
+
+          unzip -Z1 "$APK" | grep -Fxq 'assets/payload/roam-linux-arm64.tar.gz'
+          if unzip -Z1 "$APK" | grep -q '^assets/instant/'; then
+            echo "ERROR: instant desktop assets must not be present" >&2
+            exit 1
+          fi
+          unzip -p "$APK" assets/payload/roam-linux-arm64.tar.gz > "$OUT/apk-payload.tar.gz"
+          unzip -p "$APK" assets/payload/manifest.json > "$OUT/apk-payload-manifest.json"
+          unzip -p "$APK" assets/build-meta.json > "$OUT/build-meta.json"
+          unzip -p "$APK" classes.dex > "$OUT/classes.dex"
+          cmp -s "$OUT/apk-payload.tar.gz" android/dist/payload-0.2.4/roam-linux-arm64.tar.gz
+          cmp -s "$OUT/apk-payload-manifest.json" android/dist/payload-0.2.4/payload-manifest.json
+
+          python3 - "$OUT" "$EVIDENCE_FILE" <<'PY'
+          import hashlib
+          import json
+          import os
+          import sys
+          import tarfile
+
+          out, evidence_path = sys.argv[1], sys.argv[2]
+
+          def sha_file(path):
+              h = hashlib.sha256()
+              with open(path, 'rb') as f:
+                  for chunk in iter(lambda: f.read(1 << 20), b''):
+                      h.update(chunk)
+              return h.hexdigest()
+
+          def sha_bytes(data):
+              return hashlib.sha256(data).hexdigest()
+
+          build_meta = json.load(open(os.path.join(out, 'build-meta.json'), encoding='utf-8'))
+          assert build_meta == {'schema': 1, 'channel': 'public'}, build_meta
+
+          manifest_path = os.path.join(out, 'apk-payload-manifest.json')
+          manifest = json.load(open(manifest_path, encoding='utf-8'))
+          expected_version = os.environ['EXPECTED_PAYLOAD_VERSION']
+          old_version = os.environ['OLD_PAYLOAD_VERSION']
+          old_payload_sha = os.environ['OLD_PAYLOAD_SHA256']
+          old_overlay = os.environ['OLD_OVERLAY_TREE_SHA256']
+          assert manifest['payloadVersion'] == expected_version, manifest['payloadVersion']
+          assert manifest['payloadVersion'] != old_version
+          payload_sha = sha_file(os.path.join(out, 'apk-payload.tar.gz'))
+          assert payload_sha == manifest['archiveSha256']
+          assert payload_sha != old_payload_sha, 'payload archive equals old preserved payload!'
+          assert manifest['archiveBytes'] == os.path.getsize(os.path.join(out, 'apk-payload.tar.gz'))
+
+          nh_manifest = json.load(open('native-home/dist/manifest.json', encoding='utf-8'))
+          overlay_tree = manifest['nativeHomeOverlayTreeSha256']
+          assert overlay_tree == nh_manifest['overlayTreeSha256']
+          assert overlay_tree != old_overlay, 'native-home overlay tree equals old overlay!'
+          assert manifest['nativeHomeLauncherSnapshotSha256'] == nh_manifest['launcherUiSnapshotSha256']
+          assert manifest.get('applyOpt23', {}).get('applied') is True
+          assert (manifest.get('prewarm') or {}).get('applied') is True
+          assert (manifest.get('hotApply') or {}).get('applied') is True
+          assert (manifest.get('applyOpt') or {}).get('applied') is True
+
+          wanted = {
+              'opt/pi-roam/plugins/home/home-app.tsx': 'home_app',
+              'opt/pi-roam/plugins/home/settings-app.tsx': 'settings_app',
+              'opt/pi-roam/plugins/home/roam-home.module.css': 'home_css',
+              'opt/pi-roam/dist/main.js': 'main_js',
+              'opt/roam-payload.json': 'payload_meta',
+          }
+          collected = {}
+          with tarfile.open(os.path.join(out, 'apk-payload.tar.gz'), 'r|gz') as tf:
+              for m in tf:
+                  if not m.isfile():
+                      continue
+                  name = m.name[2:] if m.name.startswith('./') else m.name
+                  key = wanted.get(name)
+                  if key is None:
+                      continue
+                  f = tf.extractfile(m)
+                  assert f is not None
+                  collected[key] = f.read()
+          for key in wanted.values():
+              assert key in collected, 'missing payload member for ' + key
+
+          checks = {}
+          overlay_files = {
+              'opt/pi-roam/plugins/home/home-app.tsx': 'native-home/dist/pi-roam-overlay/plugins/home/home-app.tsx',
+              'opt/pi-roam/plugins/home/settings-app.tsx': 'native-home/dist/pi-roam-overlay/plugins/home/settings-app.tsx',
+              'opt/pi-roam/plugins/home/roam-home.module.css': 'native-home/dist/pi-roam-overlay/plugins/home/roam-home.module.css',
+          }
+          for rel, local in overlay_files.items():
+              key = wanted[rel]
+              data = collected[key]
+              with open(local, 'rb') as f:
+                  local_data = f.read()
+              assert data == local_data, rel + ' in payload differs from fresh native-home build'
+              checks[rel] = {'bytes': len(data), 'sha256': sha_bytes(data), 'matches_fresh_native_home_build': True}
+
+          home = collected['home_app']
+          settings = collected['settings_app']
+          css = collected['home_css']
+          main_js = collected['main_js']
+          checks['opt/pi-roam/dist/main.js'] = {'bytes': len(main_js), 'sha256': sha_bytes(main_js), 'matches_fresh_native_home_build': False, 'note': 'staging transforms applied by build_payload.sh; hashes verified by payload_ledger.py verify-apk'}
+          payload_meta = json.loads(collected['payload_meta'].decode('utf-8'))
+
+          assert b'data-roam-home-wait="list"' in home
+          assert b'data-roam-home-wait="missing"' in home
+          assert b'data-roam-home-wait="state"' in home
+          assert b'RoamLoading' not in home, 'old RoamLoading screen still in payload home-app.tsx'
+          assert b'copyStartupLog' in settings
+          assert '复制启动日志'.encode('utf-8') in settings
+          assert b'roam-loading-slide' not in css and b'.loading {' not in css
+          for marker in (b'pi-roam-facet-cache-v1', b'pi-roam-hot-apply-v1', b'pi-roam-base-cache-v1', b'pi-roam-fast23-v1'):
+              assert marker in main_js, 'missing main.js marker ' + marker.decode()
+          assert payload_meta['payloadVersion'] == expected_version
+          assert payload_meta['nativeHomeOverlayTreeSha256'] == overlay_tree
+
+          dex = open(os.path.join(out, 'classes.dex'), 'rb').read()
+          dex_markers = [
+              b'Lapp/roam/pocket/StartupLog;',
+              b'copyStartupLog',
+              b'startupStageJs',
+              b'data-roam-home-wait',
+              b'web-wait-5s',
+              b'activity-create',
+              b'home-rendered',
+              b'copyDiagnosticReport',
+          ]
+          for marker in dex_markers:
+              assert marker in dex, 'missing dex marker: ' + marker.decode()
+
+          cert = None
+          for line in open('android/dist/verification-0.2.4.txt', encoding='utf-8'):
+              if line.startswith('INFO  Signer #1 certificate SHA-256 digest: '):
+                  cert = line.split(': ', 1)[1].strip()
+                  break
+          assert cert, 'missing CI signer certificate in verification log'
+          assert cert != os.environ['RELEASE_CERT_SHA256'], 'CI must not use release certificate'
+
+          evidence = {
+              'schema': 1,
+              'workflow': 'Roam Pocket APK Full Rebuild CI (0.2.4 code 9)',
+              'sourceBaseCommit': os.environ['ROAM_BASE_COMMIT'],
+              'versionName': os.environ['ROAM_VERSION_NAME'],
+              'versionCode': int(os.environ['ROAM_VERSION_CODE']),
+              'buildChannel': 'public',
+              'payloadRebuiltFromSource': True,
+              'payloadReused': False,
+              'oldPublishedPayload': {
+                  'payloadVersion': old_version,
+                  'archiveSha256': old_payload_sha,
+                  'nativeHomeOverlayTreeSha256': old_overlay,
+              },
+              'newPayload': {
+                  'payloadVersion': manifest['payloadVersion'],
+                  'archiveSha256': payload_sha,
+                  'archiveBytes': manifest['archiveBytes'],
+                  'uncompressedTarBytes': manifest['uncompressedTarBytes'],
+                  'fileCount': manifest['fileCount'],
+                  'nativeHomeOverlayTreeSha256': overlay_tree,
+                  'nativeHomeLauncherSnapshotSha256': manifest['nativeHomeLauncherSnapshotSha256'],
+                  'piRoamTarballSha256': manifest['piRoamTarballSha256'],
+                  'extraPlugins': manifest.get('extraPlugins'),
+              },
+              'checks': {
+                  'payloadArchiveDiffersFromOld': payload_sha != old_payload_sha,
+                  'overlayTreeDiffersFromOld': overlay_tree != old_overlay,
+                  'payloadVersionDiffersFromOld': manifest['payloadVersion'] != old_version,
+                  'payloadTarMatchesBuiltPayload': True,
+                  'payloadManifestMatchesBuiltPayload': True,
+                  'nativeHomeOverlayFilesMatchFreshBuild': True,
+                  'homeWaitMarkerPresent': True,
+                  'oldRoamLoadingAbsent': True,
+                  'settingsCopyStartupLogPresent': True,
+                  'mainJsOptimizationMarkersPresent': True,
+                  'dexNewStartupLogMarkersPresent': True,
+                  'noInstantAssets': True,
+                  'buildMeta': build_meta,
+                  'ciSignerCertSha256': cert,
+                  'releaseSignerCertSha256': os.environ['RELEASE_CERT_SHA256'],
+              },
+              'filesInspected': checks,
+              'dexMarkers': [m.decode() for m in dex_markers],
+          }
+          json.dump(evidence, open(evidence_path, 'w', encoding='utf-8'), ensure_ascii=False, indent=2)
+          print(json.dumps(evidence, ensure_ascii=False, indent=2))
+          PY
+          echo "PASS  APK contains freshly rebuilt payload / native-home / dex content; not the old preserved payload"
+
+      - name: Run host JVM and real-payload contract tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd android
+          ./tests/run-host-tests.sh
+
+      - name: Run Launcher UI tests and bundle check
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd launcher-ui
+          "$NODE26" --test test/layout.test.mjs
+          PI_ROAM_NODE_MODULES="$GITHUB_WORKSPACE/native-home/.cache/pi-roam-1.12.0-deps/node_modules" \
+            "$NODE26" scripts/check-module.mjs
+
+      - name: Run Agent plugin regression tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd agent
+          NODE26="$NODE26" "$NODE26" scripts/regression.mjs
+
+      - name: Stage CI artifact (checksums + logs only, never signing material)
+        shell: bash
+        run: |
+          set -euo pipefail
+          rm -rf android/.signing ci-artifact
+          mkdir -p ci-artifact
+          cp android/dist/Roam-0.2.4.apk ci-artifact/
+          cp android/dist/SHA256SUMS-0.2.4 ci-artifact/
+          cp android/dist/verification-0.2.4.txt ci-artifact/
+          cp android/dist/build-info-0.2.4.txt ci-artifact/
+          cp android/dist/payload-0.2.4/payload-manifest.json ci-artifact/payload-manifest.json
+          cp native-home/dist/manifest.json ci-artifact/native-home-manifest.json
+          cp "$RUNNER_TEMP/rebuild-evidence.json" ci-artifact/rebuild-evidence.json
+          git rev-parse HEAD > ci-artifact/git-commit.txt
+          printf '%s\n' "$ROAM_BASE_COMMIT" > ci-artifact/base-commit.txt
+          CERT="$(sed -n 's/^INFO  Signer #1 certificate SHA-256 digest: //p' ci-artifact/verification-0.2.4.txt | head -n1)"
+          PAYLOAD_SHA="$(sha256sum ci-artifact/../android/dist/payload-0.2.4/roam-linux-arm64.tar.gz | awk '{print $1}')"
+          OVERLAY_SHA="$(python3 -c 'import json;print(json.load(open("native-home/dist/manifest.json"))["overlayTreeSha256"])')"
+          {
+            echo "workflow=Roam Pocket APK Full Rebuild CI (0.2.4 code 9)"
+            echo "versionName=${ROAM_VERSION_NAME}"
+            echo "versionCode=${ROAM_VERSION_CODE}"
+            echo "buildChannel=${ROAM_BUILD_CHANNEL}"
+            echo "sourceBaseCommit=${ROAM_BASE_COMMIT}"
+            echo "ciCommit=$(git rev-parse HEAD)"
+            echo "ref=${GITHUB_REF}"
+            echo "runId=${GITHUB_RUN_ID}"
+            echo "runAttempt=${GITHUB_RUN_ATTEMPT:-1}"
+            echo "runner=${RUNNER_OS}/${RUNNER_ARCH}"
+            echo "node=v26.15.1"
+            echo "payloadSource=rebuilt-from-source-native-home-runtime-and-build_payload"
+            echo "payloadReused=false"
+            echo "preserveWorkflowUsed=false"
+            echo "oldPayloadVersion=${OLD_PAYLOAD_VERSION}"
+            echo "oldPayloadSha256=${OLD_PAYLOAD_SHA256}"
+            echo "oldOverlayTreeSha256=${OLD_OVERLAY_TREE_SHA256}"
+            echo "payloadVersion=${EXPECTED_PAYLOAD_VERSION}"
+            echo "payloadArchiveSha256=${PAYLOAD_SHA}"
+            echo "nativeHomeOverlayTreeSha256=${OVERLAY_SHA}"
+            echo "ciSigning=ephemeral-key-generated-inside-runner"
+            echo "ciSignerCertSha256=${CERT}"
+            echo "releaseSigning=not-present-in-ci"
+            echo "versionCodeNote=9 > previous published build8 versionCode 8 (overwrite install after release-key re-sign)"
+          } > ci-artifact/ci-metadata.txt
+          if find ci-artifact -type f \( -name '*.p12' -o -name '*.pass' -o -name '*.jks' -o -name '*.keystore' -o -name '*.pem' \) | grep -q .; then
+            echo "ERROR: signing material found in CI artifact staging" >&2
+            exit 1
+          fi
+          if grep -RIl 'BEGIN .*PRIVATE KEY' ci-artifact | grep -q .; then
+            echo "ERROR: private key block found in CI artifact staging" >&2
+            exit 1
+          fi
+          ( cd ci-artifact && sha256sum \
+              Roam-0.2.4.apk \
+              SHA256SUMS-0.2.4 \
+              verification-0.2.4.txt \
+              build-info-0.2.4.txt \
+              payload-manifest.json \
+              native-home-manifest.json \
+              rebuild-evidence.json \
+              git-commit.txt \
+              base-commit.txt \
+              ci-metadata.txt > SHA256SUMS-ci.txt )
+          {
+            echo "## Roam 0.2.4 (versionCode 9) full source rebuild"
+            echo ""
+            echo "- source base commit: \`${ROAM_BASE_COMMIT}\`"
+            echo "- CI commit: \`$(git rev-parse HEAD)\`"
+            echo "- versionName/versionCode: \`0.2.4\` / \`9\` (channel: \`public\`)"
+            echo "- APK: \`Roam-0.2.4.apk\` ($(stat -c %s ci-artifact/Roam-0.2.4.apk) bytes)"
+            echo "- APK SHA-256: \`$(sha256sum ci-artifact/Roam-0.2.4.apk | awk '{print $1}')\`"
+            echo "- Newly rebuilt payload SHA-256: \`${PAYLOAD_SHA}\` (old preserved payload ${OLD_PAYLOAD_SHA256})"
+            echo "- Newly rebuilt native-home overlay tree: \`${OVERLAY_SHA}\` (old ${OLD_OVERLAY_TREE_SHA256})"
+            echo "- Payload rebuilt from source: **yes**; old payload reused: **no**"
+            echo "- CI signer certificate (ephemeral, throwaway): \`${CERT}\`"
+            echo "- Release signing key is intentionally absent from CI; CI APK uses an ephemeral per-run key."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload CI APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: roam-pocket-0.2.4-code9-full-rebuild-apk
+          path: ci-artifact/
+          if-no-files-found: error
+          retention-days: 7
