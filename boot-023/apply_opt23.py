@@ -250,54 +250,128 @@ def expected_worker_plugins(staging_root):
                 names.append('extra:' + n)
     return names
 
-def collect_legacy_webviews(port, log_path, tmp, cache_root):
-    """Warm the old-WebView cache with the exact transformed responses the staging
-    server serves for an old Chromium user agent. Only public page assets are read."""
+def collect_legacy_webviews(port, log_path, tmp, cache_root, args, host_nm):
+    """Prepare the old-WebView asset cache at build time. Raw public assets are
+    fetched from the staging server with a modern UA; the transforms run in a
+    host-side Node process (esbuild outside PRoot), so the device never compiles
+    scripts/styles at startup and the staging step stays fast."""
     import urllib.request
     import re
-    import concurrent.futures
     base = f'http://127.0.0.1:{port}'
-    ua = 'Mozilla/5.0 (Linux; Android 10) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/76.0.3794.0 Mobile Safari/537.36'
+    ua_new = 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36'
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-    def fetch(path, timeout=90):
-        req = urllib.request.Request(base + path, headers={'User-Agent': ua})
+    def fetch(path, timeout=30):
+        req = urllib.request.Request(base + path, headers={'User-Agent': ua_new})
         with opener.open(req, timeout=timeout) as r:
             return r.read()
     html = fetch('/').decode('utf-8', 'replace')
     urls = sorted(set(re.findall(r'(?:src|href)="(/_chord/web/[^"?]+\.(?:js|css))(?:\?[^"]*)?"', html)))
+    if not urls:
+        raise RuntimeError('legacy webview prewarm: no page assets found')
+    raw_dir = os.path.join(tmp, 'raw-assets')
+    os.makedirs(raw_dir, exist_ok=True)
+    items = []
+    for i, u in enumerate(urls):
+        data = fetch(u)
+        fn = os.path.join(raw_dir, '%03d.bin' % i)
+        with open(fn, 'wb') as f:
+            f.write(data)
+        items.append({'path': u, 'file': fn, 'css': u.endswith('.css')})
+    # Extract inline scripts exactly as the old-UA page handler will see them.
+    run_texts = []
+    def scan_run(m):
+        try:
+            for t in json.loads(m.group(1)):
+                run_texts.append(t)
+        except Exception:
+            pass
+    for m in re.finditer(r'^run\((\[.*\])\);$', html, re.M):
+        scan_run(m)
+    inline = list(run_texts)
     owner = re.search(r'http://127\.0\.0\.1:%d/(_pi-roam/sign-in/owner/?#\S+)' % port,
                       open(log_path, encoding='utf-8', errors='replace').read())
     if owner:
         try:
-            fetch('/' + owner.group(1).lstrip('/'))
+            sign_html = fetch('/' + owner.group(1).lstrip('/')).decode('utf-8', 'replace')
+            for m in re.finditer(r'<script nonce="[^"]+">([\s\S]*?)</script>', sign_html):
+                inline.append(m.group(1))
         except Exception:
             pass
-    if not urls:
-        raise RuntimeError('legacy webview prewarm: no page assets found')
-    # One at a time: keeps the esbuild service's memory bounded on small CI runners,
-    # and any failed asset fails the build instead of shipping an incomplete cache.
-    for u in urls:
-        fetch(u)
-    src = os.path.join(tmp, 'home/.pi/roam/cache/webview-11')
-    if not os.path.isdir(src):
-        raise RuntimeError('legacy webview prewarm produced no cache')
+    src_dir = os.path.join(tmp, 'legacy-src')
+    out_dir = os.path.join(tmp, 'legacy-out')
+    os.makedirs(src_dir, exist_ok=True)
+    os.makedirs(out_dir, exist_ok=True)
+    legacy_src = open(os.path.join(HERE, 'webview', 'legacy.mjs'), encoding='utf-8').read()
+    fallback = open(os.path.join(HERE, 'webview', 'fallback.css'), encoding='utf-8').read()
+    legacy_src = legacy_src.replace('__SHIM__', json.dumps(open(os.path.join(HERE, 'webview', 'shim.js'), encoding='utf-8').read()))
+    legacy_src = legacy_src.replace('__FALLBACK__', json.dumps(fallback))
+    esb_url = 'file://' + os.path.join(os.path.realpath(host_nm), 'esbuild', 'lib', 'main.js')
+    legacy_src = legacy_src.replace("from 'esbuild'", 'from ' + json.dumps(esb_url))
+    legacy_extra = """
+export async function legacyTransform({ path, css, input }) {
+  if (css) {
+    const key = legacyKey(path, 'css3', input);
+    let bytes = Buffer.from((await lowerRoamJS(input, {...legacyOptions, loader: 'css'})).code);
+    bytes = Buffer.from(legacyStyle(bytes.toString()) + (path.includes('/base.') ? FALLBACK_CSS : ' '));
+    return { key, bytes };
+  }
+  const key = legacyKey(path, 'js', input);
+  const bytes = Buffer.from((await lowerRoamJS(input, {...legacyOptions, loader: 'js'})).code);
+  return { key, bytes };
+}
+export function legacyInlineForTest(js) {
+  return { key: legacyKey('inline-v1\0', js), text: legacyInline(js) };
+}
+""".replace('FALLBACK_CSS', json.dumps(fallback))
+    open(os.path.join(src_dir, 'legacy-worker.mjs'), 'w', encoding='utf-8').write(legacy_src + legacy_extra)
+    worker_js = os.path.join(src_dir, 'warm.mjs')
+    open(worker_js, 'w', encoding='utf-8').write(r"""
+import { legacyTransform, legacyInlineForTest } from './legacy-worker.mjs';
+import fs from 'node:fs';
+import path from 'node:path';
+const out = process.argv[2];
+const input = JSON.parse(fs.readFileSync(process.argv[3], 'utf8'));
+const written = [];
+for (const item of input.assets) {
+  const data = fs.readFileSync(item.file);
+  const res = await legacyTransform({ path: item.path, css: item.css, input: data });
+  fs.writeFileSync(path.join(out, res.key), res.bytes);
+  written.push({ key: res.key, bytes: res.bytes.length, path: item.path });
+}
+for (const js of input.inline) {
+  const res = legacyInlineForTest(js);
+  fs.writeFileSync(path.join(out, res.key), res.text);
+  written.push({ key: res.key, bytes: Buffer.byteLength(res.text), path: 'inline' });
+}
+fs.writeFileSync(process.argv[4], JSON.stringify(written));
+""")
+    manifest_in = {'assets': items, 'inline': inline}
+    open(os.path.join(src_dir, 'in.json'), 'w', encoding='utf-8').write(json.dumps(manifest_in))
+    proc = subprocess.run([args.node, worker_js, out_dir, os.path.join(src_dir, 'in.json'), os.path.join(tmp, 'legacy-manifest.json')],
+                          env={'PATH': os.environ.get('PATH', '/usr/bin:/bin'), 'HOME': tmp},
+                          stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=args.timeout)
+    if proc.returncode != 0:
+        raise RuntimeError('legacy webview asset transform failed: ' + (proc.stderr or proc.stdout)[-600:])
+    written = json.load(open(os.path.join(tmp, 'legacy-manifest.json')))
     dest = os.path.join(cache_root, 'webview-11')
     if os.path.isdir(dest):
         shutil.rmtree(dest)
     os.makedirs(dest)
-    count = 0
     total = 0
-    for name in sorted(os.listdir(src)):
+    for name in sorted(os.listdir(out_dir)):
         if not re.fullmatch(r'[0-9a-f]{64}', name):
-            raise RuntimeError('legacy webview cache has unexpected file: ' + name)
-        data = open(os.path.join(src, name), 'rb').read()
+            continue
+        data = open(os.path.join(out_dir, name), 'rb').read()
         for bad in (b'/tmp/', b'rb23-worker', b'/root/.pots/', b'owner/#'):
             if bad in data:
                 raise RuntimeError('legacy webview cache contains suspicious content: ' + name)
         open(os.path.join(dest, name), 'wb').write(data)
-        count += 1
         total += len(data)
-    return {'assets': len(urls), 'files': count, 'bytes': total}
+    keys = {x['key'] for x in written}
+    got = set(os.listdir(dest))
+    if keys != got or len(written) < len(items):
+        raise RuntimeError('legacy webview cache incomplete: expected %d got %d written %d' % (len(keys), len(got), len(written)))
+    return {'assets': len(urls), 'inline': len(inline), 'files': len(got), 'bytes': total}
 
 def prewarm_workers(staging_root, cache_root, args):
     fdir = os.path.join(cache_root, 'facets')
@@ -370,7 +444,7 @@ def prewarm_workers(staging_root, cache_root, args):
                 time.sleep(0.05)
             legacy = None
             if ready:
-                legacy = collect_legacy_webviews(port, log_path, tmp, cache_root)
+                legacy = collect_legacy_webviews(port, log_path, tmp, cache_root, args, host_nm)
                 print('[fast23] legacy webview assets: ' + json.dumps(legacy), flush=True)
         finally:
             try: os.killpg(proc.pid, signal.SIGTERM)
