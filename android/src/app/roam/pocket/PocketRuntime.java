@@ -948,7 +948,8 @@ public final class PocketRuntime {
                 return;
             }
 
-            List<String> cmd = buildCommand(chosenPort, useLink2Symlink);
+            String indexName = StartupIndex.name();
+            List<String> cmd = buildCommand(chosenPort, useLink2Symlink, indexName);
             ProcessBuilder pb = new ProcessBuilder(cmd);
             pb.directory(filesDir);
             pb.redirectErrorStream(true);
@@ -1003,6 +1004,7 @@ public final class PocketRuntime {
                 b.detail = "正在等待 Roam 就绪…";
             });
 
+            StartupIndex.start(rootfsDir, homeDir, indexName, p);
             Thread outThread = new Thread(() -> readOutput(p, token), "roam-output");
             outThread.setDaemon(true);
             outThread.start();
@@ -1635,7 +1637,7 @@ public final class PocketRuntime {
         }
     }
 
-    private List<String> buildCommand(int chosenPort, boolean link2symlink) {
+    private List<String> buildCommand(int chosenPort, boolean link2symlink, String indexName) {
         List<String> cmd = new ArrayList<String>();
         cmd.add(new File(nativeLibDir, PROOT_LIB_NAME).getAbsolutePath());
         cmd.add("-0");
@@ -1672,6 +1674,7 @@ public final class PocketRuntime {
         cmd.add("XDG_STATE_HOME=/root/.local/state");
         cmd.add("XDG_CACHE_HOME=/root/.cache");
         cmd.add("ROAM_RUNTIME_FILE=" + GUEST_RUNTIME_FILE);
+        cmd.add("ROAM_LAUNCH_INDEX=" + indexName);
         cmd.add("/opt/node/bin/node");
         cmd.add("/opt/pi-roam/dist/pi-roam.js");
         cmd.add("--dir");

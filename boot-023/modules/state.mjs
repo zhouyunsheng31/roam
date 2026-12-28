@@ -17,7 +17,7 @@ const SCHEMA = 1;
 let state; // {schema, files:{path:[sig,hash]}, dirs:{path:[sig,digest,real]}}
 let dirty = false;
 let writeChain = Promise.resolve();
-const stats = { fileHits: 0, fileReads: 0, fileMiss: 0, dirHits: 0, dirReads: 0, dirMiss: 0 };
+const stats = { fileHits: 0, fileReads: 0, fileMiss: 0, dirHits: 0, dirReads: 0, dirMiss: 0, indexHits: 0 };
 
 function empty() { return { schema: SCHEMA, files: {}, dirs: {} }; }
 function ensure() {
@@ -36,6 +36,37 @@ function ensure() {
 // Keep the sync read isolated so a missing file is not an error path elsewhere.
 import { readFileSync } from 'node:fs';
 function requireRead(p) { return readFileSync(p, 'utf8'); }
+// Android scans the packaged tree with native lstat in parallel with Node boot and
+// leaves only current signatures for entries this state already verified before.
+// It never supplies hashes or expected values. A missing, stale, malformed or
+// incomplete index just falls back to the guest's own lstat path below.
+let launchIndex;
+function indexEntry(path, kind) {
+  if (launchIndex === undefined) {
+    launchIndex = new Map();
+    const name = process.env.ROAM_LAUNCH_INDEX || '';
+    if (/^roam-start-[0-9a-f-]{36}$/.test(name)) {
+      try {
+        const e = requireEntry();
+        const raw = requireRead(join(process.env.HOME || '/root', '.pi/roam/cache', name));
+        for (const line of raw.split('\n')) {
+          const tab = line.indexOf('\t');
+          if (tab <= 0) continue;
+          const p = line.slice(0, tab), sig = line.slice(tab + 1);
+          const file = e.files[p], folder = e.dirs[p];
+          if (Array.isArray(file) && file[0] === sig) launchIndex.set('f:' + p, sig);
+          else if (Array.isArray(folder) && folder[0] === sig) launchIndex.set('d:' + p, sig);
+        }
+        if (DEBUG) process.stderr.write('[fast23] launch index entries=' + launchIndex.size + '\n');
+      } catch { /* normal path */ }
+    }
+  }
+  const key = (kind === 'files' ? 'f:' : 'd:') + path;
+  const sig = launchIndex.get(key);
+  if (sig !== undefined) launchIndex.delete(key);
+  return sig;
+}
+
 
 export function sigOf(st) {
   return `${st.dev}:${st.ino}:${st.size}:${st.mtimeNs}:${st.ctimeNs}`;
@@ -65,6 +96,14 @@ export function deltaStats(before) {
 }
 
 async function readHashAttempt(path, requireRealpath) {
+  const pre = indexEntry(path, 'files');
+  if (pre !== undefined) {
+    const e = requireEntry().files[path];
+    if (Array.isArray(e) && e[0] === pre && typeof e[1] === 'string' && (!requireRealpath || e[2] === 1)) {
+      stats.fileHits++; stats.indexHits++;
+      return { kind: 'hit', sig: pre, hash: e[1] };
+    }
+  }
   let st1;
   try { st1 = await retryFs(() => lstat(path, { bigint: true })); } catch { return { kind: 'error' }; }
   if (!st1.isFile()) return { kind: 'not-file' };
@@ -159,6 +198,14 @@ export async function dirDigest(dir) {
  * Fast path only when its recorded signature matches and recorded digest/real match.
  */
 export async function verifyDirExpected(dir, expectedDigest, expectedReal) {
+  const pre = indexEntry(dir, 'dirs');
+  if (pre !== undefined) {
+    const e = requireEntry().dirs[dir];
+    if (Array.isArray(e) && e[0] === pre && e[1] === expectedDigest && e[2] === expectedReal) {
+      stats.dirHits++; stats.indexHits++;
+      return { ok: true, hit: true };
+    }
+  }
   let st;
   try { st = await retryFs(() => lstat(dir, { bigint: true })); } catch { return { ok: false, reason: 'lstat' }; }
   if (!st.isDirectory()) return { ok: false, reason: 'not-dir' };
@@ -185,6 +232,14 @@ export async function verifyDirExpected(dir, expectedDigest, expectedReal) {
  * change reports changed:true so every cache entry reading files in it is forced to rebuild.
  */
 export async function checkFacetDir(dir) {
+  const pre = indexEntry(dir, 'dirs');
+  if (pre !== undefined) {
+    const e = requireEntry().dirs[dir];
+    if (Array.isArray(e) && e[0] === pre) {
+      stats.dirHits++; stats.indexHits++;
+      return { ok: true, changed: false, hit: true };
+    }
+  }
   let st;
   try { st = await retryFs(() => lstat(dir, { bigint: true })); } catch { return { ok: false, changed: true, hit: false, reason: 'lstat' }; }
   if (!st.isDirectory()) return { ok: false, changed: true, hit: false, reason: 'not-dir' };
