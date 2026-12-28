@@ -162,14 +162,20 @@ added = w.get("added") or []
 if w.get("skipped") is not False or not added or len(added) != w.get("expectedWorkers"):
     raise SystemExit("applyOpt23 worker facets missing/skipped")
 files = a.get("files") or []
-if len(files) != 5 or "opt/pi-roam-cache/fast23/base.pack" not in [f.get("path") for f in files]:
-    raise SystemExit("applyOpt23 plan files must be exactly the 5 fast23 files")
-if "opt/pi-roam/dist/main.js" in [f.get("path") for f in files]:
-    raise SystemExit("applyOpt23 files must not duplicate main.js")
-print("applyOpt23=applied planFiles=5 workerAdded=%d packBytes=%d outputs=%d" % (len(added), b.get("packBytes"), b.get("outputs")))
+paths = [f.get("path") for f in files]
+required = {"opt/pi-roam-cache/fast23/state.mjs", "opt/pi-roam-cache/fast23/base_loader23.mjs",
+            "opt/pi-roam-cache/fast23/manifest.json", "opt/pi-roam-cache/fast23/base.pack",
+            "opt/pi-roam-cache/facet-cache-23.mjs"}
+webview = [p for p in paths if isinstance(p, str) and p.startswith("opt/pi-roam-cache/webview-11/")
+           and len(p.rsplit("/", 1)[-1]) == 64 and all(c in "0123456789abcdef" for c in p.rsplit("/", 1)[-1])]
+if not required.issubset(set(paths)) or len(paths) != len(required) + len(webview):
+    raise SystemExit("applyOpt23 plan files must be the 5 fast23 files plus optional webview cache")
+if len(set(paths)) != len(paths) or "opt/pi-roam/dist/main.js" in paths:
+    raise SystemExit("applyOpt23 files must be unique and not duplicate main.js")
+print("applyOpt23=applied planFiles=5 webviewFiles=%d workerAdded=%d packBytes=%d outputs=%d" % (len(webview), len(added), b.get("packBytes"), b.get("outputs")))
 PY23
     then
-      ok "$EXPECTED_VERSION payload manifest carries boot-023 applyOpt23 (planFiles=5 + worker facets + pack metadata, no main.js duplicate)"
+      ok "$EXPECTED_VERSION payload manifest carries boot-023 applyOpt23 (planFiles=5 + optional webview cache + worker facets + pack metadata, no main.js duplicate)"
     else
       bad "$EXPECTED_VERSION payload manifest applyOpt23 check failed"
     fi
