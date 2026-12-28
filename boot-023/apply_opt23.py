@@ -68,7 +68,7 @@ def patch_webview(s):
     respond = 'return answerOf2(response2,incoming,'
     if s.count(routes) != 1 or s.count(respond) != 1:
         die('unexpected Pi Roam web route or HTTP response hook')
-    s = s.replace(routes, 'serve2=async request2=>legacyFile(request2,building)')
+    s = s.replace(routes, 'serve2=async request2=>legacyChrome(request2)?legacyFile(request2,building):' + routes.split('=>', 1)[1])
     s = s.replace(respond, 'if(response2.kind==="html")response2={...response2,body:legacyHtml(request2,response2.body)};' + respond)
     return prelude + s
 
