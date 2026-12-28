@@ -154,8 +154,6 @@ public class MainActivity extends Activity {
     private boolean codingInputPending = false;
     private boolean codingSendPending = false;
     private long codingClickAtUptime = -1L;
-    private boolean buildChannelPublic = false;
-    private View metricsPromptView = null;
 
     // Plugin-registered local Web apps (no bridge, own origin only) and edge-to-edge state.
     private LocalWebRegistry localWebRegistry;
@@ -199,7 +197,6 @@ public class MainActivity extends Activity {
         startRuntimeService();
         if (initialStatus.phase == StatusSnapshot.Phase.BOOTING) runtime.start();
         File filesDir = getFilesDir();
-        buildChannelPublic = "public".equals(loadBuildChannel());
         try {
             String vn = "0.2.4";
             int vc = 7;
@@ -219,240 +216,6 @@ public class MainActivity extends Activity {
         runtime.addListener(runtimeListener);
         applyStatus(runtime.getStatus());
         applyCurrentSystemBars();
-    }
-
-    private String loadBuildChannel() {
-        try {
-            byte[] raw = readAssetBytes("build-meta.json");
-            Map<String, Object> m = MiniJson.parseObject(new String(raw, StandardCharsets.UTF_8));
-            String c = MiniJson.asString(m.get("channel"));
-            return c == null ? "internal" : c;
-        } catch (Throwable ignored) {
-            return "internal";
-        }
-    }
-
-    private Runnable metricsPromptRetry = null;
-    private int metricsPromptSeq = 0;
-    private boolean promptShowing = false;
-    private void cancelMetricsPromptRetry() {
-        if (metricsPromptRetry != null) {
-            try { main.removeCallbacks(metricsPromptRetry); } catch (Throwable ignored) {}
-            metricsPromptRetry = null;
-        }
-    }
-
-    private void removeMetricsPromptView() {
-        if (metricsPromptView != null) {
-            try { root.removeView(metricsPromptView); } catch (Throwable ignored) {}
-            metricsPromptView = null;
-        }
-        if (promptShowing) {
-            promptShowing = false;
-            if (webView != null) {
-                try { webView.evaluateJavascript(PiScripts.promptYieldOffJs(), null); } catch (Throwable ignored) {}
-            }
-        }
-    }
-
-    /** Hide the prompt without deciding consent (yield for a gesture or app switch). */
-    private void hideMetricsPrompt() {
-        removeMetricsPromptView();
-    }
-
-    /** Hide and stop any scheduled re-show (local app, decision, destroy). */
-    private void dismissMetricsPromptAndCancel() {
-        metricsPromptSeq++;
-        cancelMetricsPromptRetry();
-        removeMetricsPromptView();
-    }
-
-    private void scheduleMetricsPromptRetry(long delayMs) {
-        if (!buildChannelPublic || metricsClient == null || !metricsClient.needsConsentPrompt()) return;
-        cancelMetricsPromptRetry();
-        final int seq = metricsPromptSeq;
-        metricsPromptRetry = () -> {
-            metricsPromptRetry = null;
-            if (seq != metricsPromptSeq) return;
-            maybeShowMetricsConsentPrompt();
-        };
-        main.postDelayed(metricsPromptRetry, Math.max(0L, delayMs));
-    }
-
-    /** JS pointerdown asks the prompt to yield while the person interacts with the desktop. */
-    private void onPromptYield() {
-        if (metricsPromptView == null) return;
-        hideMetricsPrompt();
-        scheduleMetricsPromptRetry(4500L);
-    }
-
-    private static double numOf(Object v) {
-        if (v instanceof Number) return ((Number) v).doubleValue();
-        return 0.0;
-    }
-
-    private static double[] rectOf(Object v) {
-        java.util.List<Object> list = MiniJson.asArray(v);
-        if (list == null || list.size() < 4) return null;
-        return new double[]{numOf(list.get(0)), numOf(list.get(1)), numOf(list.get(2)), numOf(list.get(3))};
-    }
-
-    /**
-     * Public builds only: non-blocking first-run consent card shown only after
-     * Pi Home is ready, placed in an empty wallpaper band that does
-     * not cover app icons or the Dock. Internal builds stay unset/off; once a
-     * choice was made in settings (or here) it never shows again.
-     */
-    private void maybeShowMetricsConsentPrompt() {
-        if (!buildChannelPublic || metricsClient == null || root == null) return;
-        if (metricsPromptView != null || !metricsClient.needsConsentPrompt()) return;
-        if (!webShown || webView == null || localWebApp != null) return;
-        if (root.getWidth() <= 0) { scheduleMetricsPromptRetry(250L); return; }
-        final int seq = ++metricsPromptSeq;
-        try {
-            webView.evaluateJavascript(PiScripts.promptRectsJs(), value -> main.post(() -> {
-                if (seq != metricsPromptSeq) return;
-                if (!buildChannelPublic || metricsClient == null || !metricsClient.needsConsentPrompt()) return;
-                if (!webShown || webView == null || localWebApp != null) return;
-                Map<String, Object> m = null;
-                Object parsed = parseInnerJson(value);
-                if (parsed instanceof Map) {
-                    try { m = MiniJson.asObject(parsed); } catch (Throwable ignored) {}
-                }
-                if (m == null) return;
-                double[] head = rectOf(m.get("head"));
-                double[] look = rectOf(m.get("look"));
-                double[] grid = rectOf(m.get("grid"));
-                double[] dots = rectOf(m.get("dots"));
-                double[] dock = rectOf(m.get("dock"));
-                if (grid == null || dock == null) return;
-                int vw = (int) Math.round(numOf(m.get("w")));
-                int vh = (int) Math.round(numOf(m.get("h")));
-                int headerBottom = head == null ? 0 : (int) Math.round(head[1]);
-                int lookBottom = look == null ? 0 : (int) Math.round(look[1]);
-                int safeTopCss = Math.max(0, Math.round(insetSafeTop / Math.max(0.01f, getResources().getDisplayMetrics().density)));
-                int safeBottomCss = Math.max(0, Math.round(insetSafeBottom / Math.max(0.01f, getResources().getDisplayMetrics().density)));
-                MetricsPromptPosition.Placement p = MetricsPromptPosition.place(
-                        vw, vh, safeTopCss, safeBottomCss,
-                        headerBottom, lookBottom,
-                        (int) Math.round(grid[0]), (int) Math.round(grid[1]),
-                        dots == null ? -1 : (int) Math.round(dots[0]),
-                        (int) Math.round(dock[0]));
-                if (!p.visible) return;
-                showMetricsPromptCard(p, seq);
-            }));
-        } catch (Throwable ignored) {}
-    }
-
-    private void showMetricsPromptCard(MetricsPromptPosition.Placement p, int seq) {
-        try {
-            if (metricsPromptView != null || seq != metricsPromptSeq) return;
-            final LinearLayout card = new LinearLayout(this);
-            GradientDrawable bg = new GradientDrawable();
-            bg.setColor(Color.WHITE);
-            bg.setCornerRadius(dp(p.compact ? 14 : 18));
-            bg.setStroke(dp(1), Color.parseColor("#E3E5E1"));
-            card.setBackground(bg);
-            card.setClickable(false);
-            card.setFocusable(false);
-
-            LinearLayout btnRow = new LinearLayout(this);
-            btnRow.setOrientation(LinearLayout.HORIZONTAL);
-            btnRow.setGravity(Gravity.CENTER_VERTICAL);
-
-            Button no = new Button(this);
-            no.setText("暂不");
-            no.setAllCaps(false);
-            no.setTextColor(COLOR_MUTED);
-            no.setBackgroundColor(Color.TRANSPARENT);
-            no.setPadding(0, 0, 0, 0);
-            no.setOnClickListener(v -> resolveMetricsConsent(false));
-
-            Button yes = new Button(this);
-            yes.setText("同意");
-            yes.setAllCaps(false);
-            yes.setTextColor(Color.WHITE);
-            GradientDrawable ybg = new GradientDrawable();
-            ybg.setColor(COLOR_ACCENT);
-            ybg.setCornerRadius(dp(11));
-            yes.setBackground(ybg);
-            yes.setPadding(0, 0, 0, 0);
-            yes.setOnClickListener(v -> resolveMetricsConsent(true));
-
-            if (p.compact) {
-                card.setOrientation(LinearLayout.HORIZONTAL);
-                card.setGravity(Gravity.CENTER_VERTICAL);
-                card.setPadding(dp(10), dp(3), dp(5), dp(3));
-                TextView msg = new TextView(this);
-                msg.setText("匿名启动耗时（仅版本/耗时/结果，不含内容/标识，可在设置关闭）");
-                msg.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f);
-                msg.setTextColor(COLOR_ACCENT);
-                msg.setMaxLines(2);
-                msg.setLineSpacing(0f, 0.95f);
-                LinearLayout.LayoutParams msgLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-                card.addView(msg, msgLp);
-                no.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
-                yes.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
-                btnRow.addView(no, new LinearLayout.LayoutParams(dp(46), dp(30)));
-                LinearLayout.LayoutParams yesLp = new LinearLayout.LayoutParams(dp(52), dp(30));
-                yesLp.leftMargin = dp(2);
-                btnRow.addView(yes, yesLp);
-                card.addView(btnRow, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(30)));
-            } else {
-                card.setOrientation(LinearLayout.VERTICAL);
-                card.setPadding(dp(14), dp(8), dp(14), dp(6));
-                TextView title = new TextView(this);
-                title.setText("允许自动上传匿名启动耗时？");
-                title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
-                title.setTextColor(COLOR_ACCENT);
-                title.setTypeface(Typeface.DEFAULT_BOLD);
-                card.addView(title, new LinearLayout.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-                TextView msg = new TextView(this);
-                msg.setText("仅上传 Roam 版本、启动类型、各阶段耗时与结果；不含聊天、文件、密钥或设备标识。同意后自动上传，可随时在设置中关闭并清空待上传记录。");
-                msg.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
-                msg.setTextColor(COLOR_MUTED);
-                msg.setLineSpacing(dp(1), 1f);
-                msg.setMaxLines(3);
-                LinearLayout.LayoutParams msgLp = new LinearLayout.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-                msgLp.topMargin = dp(2);
-                card.addView(msg, msgLp);
-                btnRow.setGravity(Gravity.END);
-                no.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
-                yes.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
-                btnRow.addView(no, new LinearLayout.LayoutParams(dp(56), dp(30)));
-                LinearLayout.LayoutParams yesLp = new LinearLayout.LayoutParams(dp(64), dp(30));
-                yesLp.leftMargin = dp(6);
-                btnRow.addView(yes, yesLp);
-                LinearLayout.LayoutParams rowLp = new LinearLayout.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT, dp(30));
-                rowLp.topMargin = dp(2);
-                card.addView(btnRow, rowLp);
-            }
-
-            float density = getResources().getDisplayMetrics().density;
-            if (density <= 0f) density = 1f;
-            int rootW = root.getWidth();
-            int widthPx = Math.min(rootW - dp(12), dp(p.widthLimit));
-            int leftMargin = Math.max(0, (rootW - widthPx) / 2);
-            FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(widthPx, dp(p.height));
-            lp.gravity = Gravity.TOP | Gravity.START;
-            lp.leftMargin = leftMargin;
-            lp.topMargin = dp(p.top);
-            card.setLayoutParams(lp);
-            // No elevation/shadow: flat modern card.
-            root.addView(card, lp);
-            card.bringToFront();
-            metricsPromptView = card;
-            promptShowing = true;
-            try { webView.evaluateJavascript(PiScripts.promptYieldOnJs(), null); } catch (Throwable ignored) {}
-        } catch (Throwable ignored) {}
-    }
-
-    private void resolveMetricsConsent(boolean enabled) {
-        try { if (metricsClient != null) metricsClient.setConsent(enabled); } catch (Throwable ignored) {}
-        dismissMetricsPromptAndCancel();
     }
 
     private long nowUptime() {
@@ -1368,7 +1131,6 @@ public class MainActivity extends Activity {
 
     private void openLocalWebApp(Uri uri) {
         if (uri == null || !webShown || webView == null) return;
-        dismissMetricsPromptAndCancel();
         String origin = LocalWebPolicy.registeredOriginOrNull(uri.toString());
         if (origin == null || localWebRegistry == null
                 || !localWebRegistry.isOpenableOrigin(origin)) {
@@ -1859,7 +1621,6 @@ public class MainActivity extends Activity {
                         runtime.notePiHomeReady(ms);
                         metricsOnPiHomeReady(ms);
                         recordPiHomeOkMetric();
-                        maybeShowMetricsConsentPrompt();
                     }
                 }
             }));
@@ -1920,7 +1681,6 @@ public class MainActivity extends Activity {
                 JSONObject params = req.optJSONObject("params");
                 boolean enabled = params != null && params.optBoolean("enabled", false);
                 boolean ok = metricsClient != null && metricsClient.setConsent(enabled);
-                dismissMetricsPromptAndCancel();
                 String consent = metricsClient == null ? StartupMetricsClient.CONSENT_UNSET
                         : metricsClient.getConsentState();
                 int pending = metricsClient == null ? 0 : metricsClient.pendingCount();
@@ -1928,8 +1688,6 @@ public class MainActivity extends Activity {
                         + (ok && enabled == metricsClient.isConsentGranted()) + ",\"enabled\":"
                         + (metricsClient != null && metricsClient.isConsentGranted())
                         + ",\"consent\":\"" + consent + "\",\"pending\":" + pending + "}");
-            } else if ("promptYield".equals(method)) {
-                onPromptYield();
             } else if ("codingClick".equals(method)) {
                 main.post(this::onPiCodingClickFromBridge);
                 replyProxy.postMessage("{\"id\":" + JsonUtil.escape(id) + ",\"ok\":true}");
@@ -2164,10 +1922,6 @@ public class MainActivity extends Activity {
         super.onConfigurationChanged(newConfig);
         if (root != null) root.requestApplyInsets();
         applyCurrentSystemBars();
-        if (metricsPromptView != null) {
-            hideMetricsPrompt();
-            scheduleMetricsPromptRetry(400L);
-        }
     }
 
     @Override
@@ -2194,7 +1948,6 @@ public class MainActivity extends Activity {
             } catch (Throwable ignored) {}
             webView = null;
         }
-        dismissMetricsPromptAndCancel();
         onDestroyMetricsHooks();
         try { CookieManager.getInstance().flush(); } catch (Throwable ignored) {}
         super.onDestroy();

@@ -21,10 +21,10 @@ Pi Roam Coding 界面。原生加载页只等待实际服务和 Pi 页面，不�
   `LocalWebPolicy`、`LocalWebRegistry`、`LocalWebAppView`、`LocalWebScripts`、`StatusSnapshot`、
   `RuntimeDiagnostics`、`DiagnosticReport`、`ProcessProbe`、`HttpProbe`、`StartupTrace`、
   `HardlinkProbe`、`Link2SymlinkPolicy`、`RoamLiquidProgressView`、`JsonUtil`；0.2.3 新增
-  `MiniJson`、`PiScripts`、`MetricsPromptPosition`、`StartupMetricsClient`。
-- **匿名启动耗时统计**：`StartupMetricsClient` 默认 `unset`（零请求、不写队列）；`public` 构建首次
-  显示非模态同意卡片，用户明确同意后才在后台上传版本、启动类型、指标结果与固定阶段耗时；设置中可
-  随时关闭并清空队列。数据字段与端点为 [../startup-metrics/CONTRACT.md](../startup-metrics/CONTRACT.md)；
+  `MiniJson`、`PiScripts`、`StartupMetricsClient`。
+- **匿名启动耗时统计**：`StartupMetricsClient` 默认 `unset`（零请求、不写队列），不显示首次启动
+  弹窗；用户在设置中开启后才在后台上传版本、启动类型、指标结果与固定阶段耗时，并可随时关闭并清空
+  队列。数据字段与端点为 [../startup-metrics/CONTRACT.md](../startup-metrics/CONTRACT.md)；
   服务端代码与部署不在本仓库。
 - **PRoot**：Operit2 v2.0.0-rc.3 官方 Android arm64 APK 的 bionic PIE PRoot 与独立静态 loader，
   原字节安装为 APK 内 `lib/arm64-v8a/libproot.so`（286,072 B，SHA-256
@@ -38,7 +38,7 @@ Pi Roam Coding 界面。原生加载页只等待实际服务和 Pi 页面，不�
   并补 `@esbuild/linux-arm64@0.28.2`，打包 `../agent/`（`roam.environment@0.2.0`）。不打包旧的
   `roam.desktop` 插件，也不内置独立 Web 应用插件。`android/build.sh` 写入
   `assets/build-meta.json`（`channel` 公开构建默认 `public`，可用 `ROAM_BUILD_CHANNEL=internal`
-  调试；该标记只控制是否显示首次匿名统计同意卡片）。
+  调试；仅作为构建渠道标记）。
 - **构建期启动/热应用优化**（`tools/build_payload.sh` 在 staging 自动依次调用）：
   1. `../boot-perf/apply_prewarm.py`：启用 `FacetCache` 并预构建 80 个内置插件 facet；
   2. `../hot-apply/apply_hot_apply.py`：修复内置插件显式 Apply 与 CLI 失败退出码；

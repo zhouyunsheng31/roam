@@ -83,32 +83,6 @@ public final class PiScripts {
                 + "return false;}catch(e){return false;}})()";
     }
 
-    public static String promptRectsJs() {
-        return "(function(){try{"
-                + "var q=function(s){var e=document.querySelector(s);if(!e)return null;var r=e.getBoundingClientRect();return [r.top,r.bottom,r.left,r.right];};"
-                + "var l=document.querySelector('[data-roam-launcher]');"
-                + "var grid=q('[data-roam-launcher] .rl-page.is-current .rl-grid')||q('[data-roam-launcher] .rl-grid');"
-                + "return JSON.stringify({w:window.innerWidth||0,h:window.innerHeight||0,"
-                + "head:q('[data-roam-launcher] .rl-head-a'),look:q('[data-roam-launcher] .rl-look'),"
-                + "grid:grid,dots:q('[data-roam-launcher] .rl-dots'),dock:q('[data-roam-dock]')});"
-                + "}catch(e){return '';}})()";
-    }
-
-    public static String promptYieldOnJs() {
-        return "(function(){try{"
-                + "if(window.__roamPromptYieldFn)document.removeEventListener('pointerdown',window.__roamPromptYieldFn,true);"
-                + "window.__roamPromptYieldFn=function(){try{if(window.__RoamBridge&&window.__RoamBridge.postMessage){"
-                + "window.__RoamBridge.postMessage(JSON.stringify({method:'promptYield',params:{}}));}}catch(e){}};"
-                + "document.addEventListener('pointerdown',window.__roamPromptYieldFn,true);"
-                + "}catch(e){}})()";
-    }
-
-    public static String promptYieldOffJs() {
-        return "(function(){try{if(window.__roamPromptYieldFn){"
-                + "document.removeEventListener('pointerdown',window.__roamPromptYieldFn,true);window.__roamPromptYieldFn=null;"
-                + "}}catch(e){}})()";
-    }
-
     public static String piBackJs() {
         return "(function(){try{"
                 + "if(window.RoamHome&&typeof window.RoamHome.handleBack==='function'&&window.RoamHome.handleBack())return true;"

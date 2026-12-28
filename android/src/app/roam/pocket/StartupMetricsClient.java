@@ -318,10 +318,6 @@ public final class StartupMetricsClient {
         return CONSENT_GRANTED.equals(getConsentState());
     }
 
-    public boolean needsConsentPrompt() {
-        return CONSENT_UNSET.equals(getConsentState());
-    }
-
     public int pendingCount() {
         synchronized (lock) {
             ensureLoadedLocked();

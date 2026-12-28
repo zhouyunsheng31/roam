@@ -6,9 +6,9 @@ import app.roam.pocket.HomeSeeder;
 import app.roam.pocket.HttpProbe;
 import app.roam.pocket.PiScripts;
 import app.roam.pocket.StartupLog;
+import app.roam.pocket.StartupMetricsClient;
 import app.roam.pocket.JsonUtil;
 import app.roam.pocket.LocalWebScripts;
-import app.roam.pocket.MetricsPromptPosition;
 import app.roam.pocket.MiniJson;
 import app.roam.pocket.Link2SymlinkPolicy;
 import app.roam.pocket.PayloadPolicy;
@@ -46,7 +46,9 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /** Host JVM tests for the Android app's pure-Java runtime pieces (no device needed). */
 public final class RunHostTests {
@@ -108,7 +110,7 @@ public final class RunHostTests {
         testFileChooserPolicy();
         testJsonAndStartupFields();
         testJsSyntax(work);
-        testMetricsPromptPosition();
+        testStartupMetricsConsentPaths(work);
         testTarExtractorFixtures(work);
         if (!payloadGz.isEmpty()) testRealPayload(payloadGz, work);
 
@@ -2000,9 +2002,6 @@ public final class RunHostTests {
         scripts.put("startupStage", PiScripts.startupStageJs());
         scripts.put("desktopReady", PiScripts.desktopReadyJs());
         scripts.put("signInMarker", PiScripts.signInMarkerJs());
-        scripts.put("promptRects", PiScripts.promptRectsJs());
-        scripts.put("promptYieldOn", PiScripts.promptYieldOnJs());
-        scripts.put("promptYieldOff", PiScripts.promptYieldOffJs());
         scripts.put("piBack", PiScripts.piBackJs());
         scripts.put("statusPush", PiScripts.statusPushJs("{\"phase\":\"ready\"}"));
         scripts.put("safeArea", LocalWebScripts.safeAreaJs("12px", "0px", "0px", "6px"));
@@ -2061,7 +2060,6 @@ public final class RunHostTests {
                 + "  if(probe.runInContext(ctx)!==expected)throw new Error('startup stage '+marker);\n"
                 + "}\n"
                 + "run('desktopReady', (out) => out === true);\n"
-                + "run('promptRects', (out) => { const m = JSON.parse(out); return m.w === 393 && m.h === 852 && Array.isArray(m.grid) && Array.isArray(m.dock) && m.grid[0] === 255; });\n"
                 + "run('signInMarker', (out) => out === false);\n"
                 + "console.log('JS CHECK ' + count + ' scripts, ' + bad + ' problems');\n"
                 + "process.exit(bad ? 1 : 0);\n";
@@ -2076,40 +2074,69 @@ public final class RunHostTests {
                 + out.trim().replace("\n", "; ") + ")");
     }
 
-    private static void testMetricsPromptPosition() {
-        // 393x852 phone: large empty band between app grid (626) and Dock (778).
-        MetricsPromptPosition.Placement a = MetricsPromptPosition.place(
-                393, 852, 24, 20, 140, 56, 255, 626, -1, 778);
-        check(a.visible && !a.compact && a.height == MetricsPromptPosition.NORMAL_HEIGHT
-                        && a.top >= 626 + MetricsPromptPosition.EDGE_GAP
-                        && a.top + a.height <= 778 - MetricsPromptPosition.EDGE_GAP
-                        && a.widthLimit == 393 - 24,
-                "prompt placement: 393x852 uses gap above Dock, never covers grid or Dock");
-        // 320x568 short phone: compact single-row in whichever gap is larger, still clear of grid/Dock.
-        MetricsPromptPosition.Placement b = MetricsPromptPosition.place(
-                320, 568, 20, 16, 104, 56, 148, 450, -1, 494);
-        check(b.visible && b.compact && b.height <= MetricsPromptPosition.COMPACT_HEIGHT
-                        && b.top >= 450 + MetricsPromptPosition.EDGE_GAP
-                        && b.top + b.height <= 494 - MetricsPromptPosition.EDGE_GAP,
-                "prompt placement: 320x568 compact card fits in gap above Dock without covering Dock/apps");
-        // Header-band fallback: grid bottom near dock leaves a tiny lower gap, header gap is larger.
-        MetricsPromptPosition.Placement c = MetricsPromptPosition.place(
-                393, 852, 24, 20, 120, 56, 300, 700, 740, 778);
-        check(c.visible && c.top >= 126 && c.top + c.height <= 294,
-                "prompt placement: chooses the larger header/grid band when lower gap is too small");
-        // Respects safe areas (header content starts below safeTop).
-        MetricsPromptPosition.Placement d = MetricsPromptPosition.place(
-                393, 852, 44, 24, 20, 10, 300, 600, -1, 778);
-        check(d.visible && d.top >= 44 + MetricsPromptPosition.EDGE_GAP && d.top < 300,
-                "prompt placement stays below the safe-top area");
-        // No safe gap at all -> not shown rather than covering apps or Dock.
-        MetricsPromptPosition.Placement e = MetricsPromptPosition.place(
-                320, 480, 20, 16, 100, 50, 140, 420, -1, 430);
-        check(!e.visible, "prompt placement: no empty band >= 30dp -> prompt stays hidden");
-        // Invalid/missing rects -> not shown.
-        MetricsPromptPosition.Placement f = MetricsPromptPosition.place(
-                393, 852, 24, 20, 140, 56, 0, 0, -1, 0);
-        check(!f.visible, "prompt placement: missing grid/Dock rects -> hidden");
+    private static void testStartupMetricsConsentPaths(File work) throws Exception {
+        File base = new File(work, "startup-metrics");
+        if (base.exists()) deleteTree(base.toPath());
+        base.mkdirs();
+        final AtomicInteger calls = new AtomicInteger();
+        StartupMetricsClient.Transport okTransport = (url, body, appVersion) -> {
+            calls.incrementAndGet();
+            return new StartupMetricsClient.Transport.Response(200);
+        };
+        StartupMetricsClient.Stages st = new StartupMetricsClient.Stages();
+        st.instantMs = 12;
+        st.waitedMs = 3;
+
+        // Fresh install (unset): no prompt side effects, no network, no queue/state writes.
+        File unsetDir = new File(base, "unset");
+        calls.set(0);
+        StartupMetricsClient unset = new StartupMetricsClient(unsetDir,
+                "http://127.0.0.1:1/v1/startup-metrics", "0.2.4", 10, okTransport);
+        check("unset".equals(unset.getConsentState()) && !unset.isConsentGranted(),
+                "startup metrics default is unset/off");
+        unset.recordEventNow(StartupMetricsClient.METRIC_INSTANT, "cold_reuse", "ok", st);
+        unset.recordEventAsync(StartupMetricsClient.METRIC_INSTANT, "cold_reuse", "ok", st).get(5, TimeUnit.SECONDS);
+        unset.flushAsync().get(5, TimeUnit.SECONDS);
+        check(calls.get() == 0 && unset.pendingCount() == 0
+                        && !new File(unsetDir, "state.json").exists()
+                        && !new File(unsetDir, "queue").exists(),
+                "unset consent: no upload, no persisted queue/state, no consent choice written");
+        unset.close();
+
+        // Existing denied choice survives: remains denied, never uploads.
+        File deniedDir = new File(base, "denied");
+        deniedDir.mkdirs();
+        File deniedState = new File(deniedDir, "state.json");
+        Files.write(deniedState.toPath(), "{\"schema\":1,\"consent\":\"denied\"}\n".getBytes(StandardCharsets.UTF_8));
+        calls.set(0);
+        StartupMetricsClient denied = new StartupMetricsClient(deniedDir,
+                "http://127.0.0.1:1/v1/startup-metrics", "0.2.4", 10, okTransport);
+        check("denied".equals(denied.getConsentState()) && !denied.isConsentGranted(),
+                "existing denied choice is preserved across upgrade");
+        denied.recordEventNow(StartupMetricsClient.METRIC_PI_HOME, "update", "ok", st);
+        denied.recordEventAsync(StartupMetricsClient.METRIC_PI_HOME, "update", "ok", st).get(5, TimeUnit.SECONDS);
+        denied.flushAsync().get(5, TimeUnit.SECONDS);
+        check(calls.get() == 0 && denied.pendingCount() == 0
+                        && !new File(deniedDir, "queue").exists()
+                        && new String(Files.readAllBytes(deniedState.toPath()), StandardCharsets.UTF_8).contains("\"denied\""),
+                "denied consent: no upload, no queue, stored denied state unchanged");
+        denied.close();
+
+        // Existing granted choice survives: still uploads without any prompt/decision.
+        File grantedDir = new File(base, "granted");
+        grantedDir.mkdirs();
+        File grantedState = new File(grantedDir, "state.json");
+        Files.write(grantedState.toPath(), "{\"schema\":1,\"consent\":\"granted\"}\n".getBytes(StandardCharsets.UTF_8));
+        calls.set(0);
+        StartupMetricsClient granted = new StartupMetricsClient(grantedDir,
+                "http://127.0.0.1:1/v1/startup-metrics", "0.2.4", 10, okTransport);
+        check("granted".equals(granted.getConsentState()) && granted.isConsentGranted(),
+                "existing granted choice is preserved across upgrade");
+        granted.recordEventAsync(StartupMetricsClient.METRIC_CODING_INPUT, "hot_resume", "ok", st).get(5, TimeUnit.SECONDS);
+        check(calls.get() == 1 && granted.pendingCount() == 0
+                        && new String(Files.readAllBytes(grantedState.toPath()), StandardCharsets.UTF_8).contains("\"granted\""),
+                "granted consent: uploads normally and keeps granted state");
+        granted.close();
     }
 
     private static boolean inspectElfAarch64(File f) throws IOException {

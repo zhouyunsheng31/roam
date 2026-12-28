@@ -28,7 +28,6 @@ javac -encoding UTF-8 -d "$CLASSES" \
   "$ROOT/src/app/roam/pocket/StartupLog.java" \
   "$ROOT/src/app/roam/pocket/PiScripts.java" \
   "$ROOT/src/app/roam/pocket/LocalWebScripts.java" \
-  "$ROOT/src/app/roam/pocket/MetricsPromptPosition.java" \
   "$ROOT/src/app/roam/pocket/StartupMetricsClient.java" \
   "$ROOT/tests/RunHostTests.java"
 ROAM_VERSION="${ROAM_VERSION:-0.2.4}"

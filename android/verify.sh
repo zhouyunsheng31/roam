@@ -303,11 +303,14 @@ if [ "$EXPECTED_VERSION" = "0.2.2" ] || [ "$EXPECTED_VERSION" = "0.2.3" ] || [ "
   done
 fi
 if [ "$EXPECTED_VERSION" = "0.2.3" ] || [ "$EXPECTED_VERSION" = "0.2.4" ]; then
-  for cls in 'Lapp/roam/pocket/MiniJson;' 'Lapp/roam/pocket/PiScripts;' 'Lapp/roam/pocket/MetricsPromptPosition;' 'Lapp/roam/pocket/StartupMetricsClient;' 'Landroidx/webkit/JavaScriptReplyProxy;'; do
+  for cls in 'Lapp/roam/pocket/MiniJson;' 'Lapp/roam/pocket/PiScripts;' 'Lapp/roam/pocket/StartupMetricsClient;' 'Landroidx/webkit/JavaScriptReplyProxy;'; do
     if grep -qF "$cls" $TMP/roam-pocket-dex-strings.txt; then ok "dex has $cls (0.2.3+)"; else bad "dex missing $cls (0.2.3+)"; fi
   done
-  for marker in 'promptYield' 'data-roam-coding-send-ready' 'getStartupMetricsSettings' 'setStartupMetricsConsent'; do
+  for marker in 'data-roam-coding-send-ready' 'getStartupMetricsSettings' 'setStartupMetricsConsent'; do
     if grep -qF "$marker" $TMP/roam-pocket-dex-strings.txt; then ok "dex carries Pi/metrics marker: $marker"; else bad "dex missing Pi/metrics marker: $marker"; fi
+  done
+  for gone in 'MetricsPromptPosition' 'promptYield' '允许自动上传匿名启动耗时'; do
+    if grep -qF "$gone" $TMP/roam-pocket-dex-strings.txt; then bad "dex still carries removed consent prompt marker: $gone"; else ok "consent prompt removed from dex: $gone"; fi
   done
   if grep -qE 'https://154\.219\.117\.27:18796/v1/startup-metrics' $TMP/roam-pocket-dex-strings.txt; then
     ok "dex carries startup-metrics endpoint constant (no request before consent)"

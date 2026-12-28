@@ -53,8 +53,8 @@ cd ../android
 ./tests/run-host-tests.sh
 ```
 
-- 公开构建默认把 `assets/build-meta.json` 的 `channel` 写为 `public`（首次启动显示非模态匿名启动耗时
-  同意卡片）；调试用途可设 `ROAM_BUILD_CHANNEL=internal`。
+- 公开构建默认把 `assets/build-meta.json` 的 `channel` 写为 `public`；调试用途可设
+  `ROAM_BUILD_CHANNEL=internal`。
 - 本次构建不要设置 `ROAM_SKIP_PAYLOAD=1`，旧 payload 不含新的桌面等待标记和设置入口。
 - 主要产物：
   - `native-home/runtime/pi-roam-1.12.0/`（完整 Pi Roam 1.12.0 + overlay + 依赖）
@@ -73,9 +73,9 @@ cd ../android
 
 ### 匿名启动耗时统计
 
-公开版首次启动会非模态询问是否允许自动上传匿名启动耗时；**默认关闭**，同意前不发请求也不写事件
-队列，可随时在 Pi 设置中关闭并清空待上传队列。仅上传版本、启动类型、指标结果和固定阶段耗时，
-不包含聊天、文件、密钥、设备标识、IP 或自由文本。完整字段、端点和数据保留说明见
+**默认关闭**，不显示首次启动弹窗；用户可在 Pi 设置 →「自动上报启动耗时」手动开启，开启前不发请求
+也不写事件队列，可随时在同一设置中关闭并清空待上传队列。仅上传版本、启动类型、指标结果和固定
+阶段耗时，不包含聊天、文件、密钥、设备标识、IP 或自由文本。完整字段、端点和数据保留说明见
 [startup-metrics/CONTRACT.md](startup-metrics/CONTRACT.md)。本仓库不包含统计服务端实现或部署材料。
 
 ### 独立 Web 应用插件

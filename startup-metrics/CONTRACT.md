@@ -9,10 +9,10 @@ Roam 的启动性能统计是**显式同意制、默认关闭**的匿名上报�
 
 - 默认状态为 `unset`：**不发请求、不写事件队列**。仅当前进程内暂存每个指标最新 1 条事件
   （不落盘、进程结束即丢）。
-- 公开构建（APK 内 `assets/build-meta.json` 的 `channel` 为 `public`）首次启动会显示一个非模态
-  同意卡片；用户明确选择「同意」前不会联网上报。
-- 用户同意后：当前进程暂存的本次启动事件会立即入队并后台上传（**不追溯**更早的进程）；此后每次
-  启动完成、失败、超时或退出都会自动入队并后台上传，无需手动操作。
+- 不显示首次启动弹窗或任何自动授权提示；用户只能在 Pi 设置 →「自动上报启动耗时」中手动开启，
+  开启前不会联网上报。
+- 用户在设置中开启后：当前进程暂存的本次启动事件会立即入队并后台上传（**不追溯**更早的进程）；
+  此后每次启动完成、失败、超时或退出都会自动入队并后台上传，无需手动操作。
 - 用户可随时在 Pi 设置 →「自动上报启动耗时」关闭：本地同意状态改为 `denied`，同步清空待上传
   队列并停止后续发送。已经到达服务端并进入匿名聚合的数据无法撤回。
 - 队列保存在 App 私有目录 `files/startup-metrics/`：最多 12 条，最多保留 7 天，超限时丢弃最旧
@@ -78,8 +78,7 @@ IP、时间戳、UA、Cookie、账号、安装/设备/用户标识、错误文�
 ```java
 public String getConsentState()             // unset | granted | denied
 public boolean isConsentGranted()
-public boolean needsConsentPrompt()
-public boolean setConsent(boolean enabled)  // 同意时转存当前进程暂存事件并触发上传；关闭同步清队列
+public boolean setConsent(boolean enabled)  // 开启时转存当前进程暂存事件并触发上传；关闭同步清队列
 public int pendingCount()
 public void clearPending()
 public Future<UploadResult> recordEventAsync(metric, kind, result, stages)
