@@ -3,7 +3,7 @@
 
 Runs AFTER boot-perf/apply_prewarm.py, hot-apply/apply_hot_apply.py and boot-022/apply_opt.py.
 It only writes inside the staging root:
-  opt/pi-roam/dist/main.js                     (idempotent hooks: fast23 loaders + worker prewarm env hook)
+  opt/pi-roam/dist/main.js                     (idempotent hooks: fast23 loaders, worker prewarm env hook, pre-themeColor pi.home.state catalog repair)
   opt/pi-roam-cache/fast23/state.mjs           (verified metadata/hash state module)
   opt/pi-roam-cache/fast23/base_loader23.mjs   (fast base loader; fallback original buildBase)
   opt/pi-roam-cache/fast23/manifest.json       (compact base manifest + pack offsets)
@@ -72,6 +72,41 @@ def patch_webview(s):
     s = s.replace(respond, 'if(response2.kind==="html")response2={...response2,body:legacyHtml(request2,response2.body)};' + respond)
     return prelude + s
 
+def patch_home_state(s):
+    """Normalize stores written before themeColor was added to HomeState.
+
+    Those stores recorded the pi.home.state table at version 1 with the old
+    schema fingerprint (column 413424621c199e39, table 3b5274e540b92f3a).
+    The current schema only adds an optional themeColor field, so old rows stay
+    valid; only Chord's recorded metadata needs to match the new definition.
+    Rewriting the exact known old fingerprint keeps every other mismatch refused.
+    """
+    if '__repairHomeStateCatalog' in s:
+        return s
+    fn = (
+        'async function __repairHomeStateCatalog(file){try{'
+        'const {DatabaseSync}=await import("node:sqlite");const db=new DatabaseSync(file);'
+        'try{const exists=db.prepare("SELECT name FROM sqlite_master WHERE type=? AND name=?").get("table","chord_tables");'
+        'if(!exists)return;'
+        'const row=db.prepare("SELECT definition FROM chord_tables WHERE name=?").get("pi.home.state-store:pi.home.state");'
+        'if(!row)return;const def=JSON.parse(row.definition);const col=def&&def.columns&&def.columns.state;'
+        'if(def.version===1&&col&&col.type==="json"&&col.version===1&&'
+        'col.fingerprint==="413424621c199e39"&&def.fingerprint==="3b5274e540b92f3a"){'
+        'col.fingerprint="e9d779dc8421f547";def.fingerprint="a02d042cb7ca8d77";'
+        'db.prepare("UPDATE chord_tables SET definition=? WHERE name=?").run(JSON.stringify(def),"pi.home.state-store:pi.home.state");'
+        'console.error("[home-repair] normalized old pi.home.state table definition")}'
+        '}finally{db.close()}}catch(error){console.error("[home-repair] skipped: "+String(error&&error.message||error))}}'
+    )
+    a = 'async function startServer(options,context){'
+    if s.count(a) != 1:
+        die(f'startServer anchor count={s.count(a)} (expected 1)')
+    s = s.replace(a, fn + a, 1)
+    b = 'startStep("opening the store");let store=await openPrivateStore(storeFile,context);'
+    if s.count(b) != 1:
+        die(f'open store anchor count={s.count(b)} (expected 1)')
+    s = s.replace(b, 'startStep("opening the store");await __repairHomeStateCatalog(storeFile);let store=await openPrivateStore(storeFile,context);', 1)
+    return s
+
 def patch_main(pi_root, node):
     main_path = os.path.join(pi_root, 'dist/main.js')
     s = open(main_path, encoding='utf-8').read()
@@ -129,6 +164,7 @@ def patch_main(pi_root, node):
         for needle in ('fast23/base_loader23.mjs', 'facet-cache-23.mjs', 'PI_ROAM_PREWARM_WORKER23'):
             if needle not in s:
                 die(f'fast23 marker present but hook missing: {needle}')
+    s = patch_home_state(s)
     s = patch_webview(s)
     tmp = main_path + '.fast23-check.mjs'
     if os.path.exists(tmp):

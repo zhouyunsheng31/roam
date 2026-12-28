@@ -17,7 +17,8 @@
    将内置 worker 插件及随包 `roam.environment` 的 facet 写入标准
    `opt/pi-roam-cache/facets/**`；已存在的 server/web facet 条目保持字节不变。用户插件根
    `${HOME}/.pi/roam/plugins` 进入 FacetCache `under`，同样按内容与目录校验失效。
-4. **目录稳定与回退**：记录并校验输入目录摘要；目录新增/删除/改名会强制相关 facet/base 失效重建；
+4. **旧 `pi.home.state` 定义兼容**：加 themeColor 前写入的旧 store 在表版本 1 记录了旧 schema 指纹；启动打开 store 前，若 `chord_tables` 中 `pi.home.state-store:pi.home.state` 精确匹配已知旧指纹（列 `413424621c199e39`、表 `3b5274e540b92f3a`），则规范为当前定义指纹（列 `e9d779dc8421f547`、表 `a02d042cb7ca8d77`），保留旧行（缺 themeColor 由读取逻辑按默认值处理）。其他任何指纹不一致仍按 Chord 原规则拒绝。
+5. **目录稳定与回退**：记录并校验输入目录摘要；目录新增/删除/改名会强制相关 facet/base 失效重建；
    每个 fast 模块均为动态加载的可选路径，导入失败或校验异常时回退 boot-022/原始逻辑，不阻断原版启动。
 
 ## 文件
