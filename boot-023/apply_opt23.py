@@ -76,6 +76,17 @@ def patch_main(pi_root, node):
     main_path = os.path.join(pi_root, 'dist/main.js')
     s = open(main_path, encoding='utf-8').read()
     actions = []
+    # The home state carries a locally resized wallpaper data URL (up to ~4M chars in the
+    # shipped schema). Chord's default 1 MiB link frame cap closed the socket and silently
+    # dropped the save, so the wallpaper reverted after leaving Home. Restore headroom
+    # for this loopback-only link.
+    old_payload = 'var DEFAULT_LINK_PAYLOAD=1024*1024'
+    new_payload = 'var DEFAULT_LINK_PAYLOAD=8*1024*1024'
+    if old_payload in s:
+        s = s.replace(old_payload, new_payload, 1)
+        actions.append('link-payload-8m')
+    elif new_payload not in s:
+        die('DEFAULT_LINK_PAYLOAD anchor missing in main.js')
     if MARK not in s:
         if MARK_BASE not in s or MARK_FACET not in s or 'pi-roam-facet-cache-v1' not in s:
             die('boot-022/hot-apply/prewarm markers missing in main.js; run the earlier staging steps first')
