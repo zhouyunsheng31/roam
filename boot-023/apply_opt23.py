@@ -253,7 +253,7 @@ def collect_legacy_webviews(port, log_path, tmp, cache_root):
         with opener.open(req, timeout=timeout) as r:
             return r.read()
     html = fetch('/').decode('utf-8', 'replace')
-    urls = sorted(set(re.findall(r'(?:src|href)="(/_chord/web/[^"?]+\.(?:js|css))"', html)))
+    urls = sorted(set(re.findall(r'(?:src|href)="(/_chord/web/[^"?]+\.(?:js|css))(?:\?[^"]*)?"', html)))
     owner = re.search(r'http://127\.0\.0\.1:%d/(_pi-roam/sign-in/owner/?#\S+)' % port,
                       open(log_path, encoding='utf-8', errors='replace').read())
     if owner:
