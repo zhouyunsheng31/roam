@@ -1,0 +1,5 @@
+.roam-launcher .rl-wall,.roam-launcher .rl-wall-img,.roam-launcher .rl-pages,.roam-launcher .rl-page,.roam-launcher .rl-sheet-layer{top:0;right:0;bottom:0;left:0}
+.roam-launcher .rl-wall-layer{top:-2%;left:-2%;right:-2%;bottom:-2%}
+.roam-launcher .rl-stage{--rl-cell-w:21vw;--rl-cell-h:23vw;--rl-icon:13vw}
+.roam-launcher .rl-a-clock{font-size:76px}
+@media(min-width:420px){.roam-launcher .rl-stage{--rl-cell-w:86px;--rl-cell-h:97px;--rl-icon:56px}}

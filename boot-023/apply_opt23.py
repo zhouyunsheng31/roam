@@ -53,6 +53,25 @@ def check_node(node, path):
     if r.returncode != 0:
         die(f'{path} failed node --check: {r.stderr[-500:]}')
 
+def patch_webview(s):
+    # The sign-in page comes from a server plugin, not from the web bundle.
+    # Adapt the final HTML before Chord computes the content length. Leave the
+    # original auth flow and nonce intact. Only the Web surface serves adapted files.
+    if '/* roam-legacy-webview-v1 */' in s:
+        return s
+    def read(name):
+        with open(os.path.join(HERE, 'webview', name), encoding='utf-8') as f:
+            return f.read()
+    prelude = read('legacy.mjs').replace('__SHIM__', json.dumps(read('shim.js')))
+    prelude = prelude.replace('__FALLBACK__', json.dumps(read('fallback.css')))
+    routes = 'serve2=async request2=>building.file(request2.path,request2.provenance?.kind==="local"?null:request2.headers.get("accept-encoding"))'
+    respond = 'return answerOf2(response2,incoming,'
+    if s.count(routes) != 1 or s.count(respond) != 1:
+        die('unexpected Pi Roam web route or HTTP response hook')
+    s = s.replace(routes, 'serve2=async request2=>legacyFile(request2,building)')
+    s = s.replace(respond, 'if(response2.kind==="html")response2={...response2,body:legacyHtml(request2,response2.body)};' + respond)
+    return prelude + s
+
 def patch_main(pi_root, node):
     main_path = os.path.join(pi_root, 'dist/main.js')
     s = open(main_path, encoding='utf-8').read()
@@ -99,6 +118,7 @@ def patch_main(pi_root, node):
         for needle in ('fast23/base_loader23.mjs', 'facet-cache-23.mjs', 'PI_ROAM_PREWARM_WORKER23'):
             if needle not in s:
                 die(f'fast23 marker present but hook missing: {needle}')
+    s = patch_webview(s)
     tmp = main_path + '.fast23-check.mjs'
     if os.path.exists(tmp):
         os.remove(tmp)
