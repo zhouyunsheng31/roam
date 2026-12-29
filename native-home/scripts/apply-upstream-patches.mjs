@@ -14,12 +14,42 @@ if (!rootArg) {
 }
 const root = path.resolve(rootArg);
 const sha256 = (bytes) => crypto.createHash("sha256").update(bytes).digest("hex");
+// Both layouts were once shipped as v1. Select a history, never rewrite Chord's catalog.
+// Place this in the native-home overlay so desktop and Android run the same migration.
+async function __selectHomeHistory(file) {
+  const key = Symbol.for("roam.home.v1.color");
+  globalThis[key] = false;
+  const { existsSync } = await import("node:fs");
+  if (!existsSync(file)) return;
+  const { DatabaseSync } = await import("node:sqlite");
+  const db = new DatabaseSync(file, { readOnly: true });
+  try {
+    if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type=? AND name=?").get("table", "chord_tables")) return;
+    const row = db.prepare("SELECT definition FROM chord_tables WHERE name=?").get("pi.home.state-store:pi.home.state");
+    if (!row) return;
+    const def = JSON.parse(row.definition);
+    const col = def.columns?.state;
+    if (def.version === 1 && col?.type === "json" && col.version === 1 &&
+        col.fingerprint === "e9d779dc8421f547" && def.fingerprint === "a02d042cb7ca8d77") globalThis[key] = true;
+  } finally {
+    db.close();
+  }
+}
+
 const PATCHES = [
   {
     "file": "dist/main.js",
     "inputSha256": "3680079958714c0c25c137c608d682ba5028e6bec0cb918979e4a0f3557890c6",
-    "outputSha256": "02131ce607b964ae99b1f0c8075430dd28199802643b97859c5d79aa77e712f2",
+    "outputSha256": "521141c60bf20b2da47b25f8f9c6f41367a1ff98409b4049e6a1afeb0d9fa7fa",
     "edits": [
+      {
+        "from": "async function startServer(options,context){",
+        "to": `${__selectHomeHistory.toString()}\nasync function startServer(options,context){`
+      },
+      {
+        "from": 'startStep("opening the store");let store=await openPrivateStore(storeFile,context);',
+        "to": 'startStep("opening the store");await __selectHomeHistory(storeFile);let store=await openPrivateStore(storeFile,context);'
+      },
       {
         "from": "(await tx.get(t.home,{mark:HOME2})===void 0&&tx.put(t.home,{mark:HOME2,app}),null)",
         "to": "{let row=await tx.get(t.home,{mark:HOME2});(row===void 0||row.app===\"roam.desktop.app\")&&tx.put(t.home,{mark:HOME2,app});return null}"

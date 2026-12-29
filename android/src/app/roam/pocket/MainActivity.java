@@ -137,6 +137,8 @@ public class MainActivity extends Activity {
     private String lastWebError = null;
     private int renderFailureCount = 0;
     private ValueCallback<Uri[]> fileChooserCallback = null;
+    private boolean chooserImagesOnly;
+    private boolean chooserMultiple;
     private boolean backInFlight = false;
     private boolean desktopInteractiveReported = false;
     private int interactiveProbeSeq = 0;
@@ -1412,12 +1414,14 @@ public class MainActivity extends Activity {
             return true;
         }
         fileChooserCallback = filePathCallback;
+        chooserImagesOnly = FileChooserPolicy.isImageOnlyRequest(accept);
+        chooserMultiple = mode == WebChromeClient.FileChooserParams.MODE_OPEN_MULTIPLE;
         try {
             Intent intent = new Intent(Intent.ACTION_GET_CONTENT);
             intent.addCategory(Intent.CATEGORY_OPENABLE);
             intent.setType(FileChooserPolicy.pickerMimeType(accept));
-            intent.putExtra(Intent.EXTRA_LOCAL_ONLY, true);
-            if (mode == WebChromeClient.FileChooserParams.MODE_OPEN_MULTIPLE) {
+            if (chooserImagesOnly) intent.putExtra(Intent.EXTRA_LOCAL_ONLY, true);
+            if (chooserMultiple) {
                 intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
             }
             startActivityForResult(intent, REQ_FILE_CHOOSER);
@@ -1426,7 +1430,7 @@ public class MainActivity extends Activity {
             if (filePathCallback != null) {
                 try { filePathCallback.onReceiveValue(null); } catch (Throwable ignored) {}
             }
-            Toast.makeText(this, "无法打开图片选择器", Toast.LENGTH_SHORT).show();
+            Toast.makeText(this, "无法打开文件选择器", Toast.LENGTH_SHORT).show();
         }
         return true;
     }
@@ -1440,12 +1444,25 @@ public class MainActivity extends Activity {
             Uri[] result = null;
             try {
                 if (resultCode == RESULT_OK && data != null) {
-                    Uri[] raw = WebChromeClient.FileChooserParams.parseResult(resultCode, data);
-                    if (raw != null) {
+                    // WebView.parseResult can return only data.getData() on some providers.
+                    // ACTION_GET_CONTENT returns multiple selections as ClipData instead.
+                    List<Uri> raw = new ArrayList<>();
+                    ClipData clip = data.getClipData();
+                    if (clip != null && clip.getItemCount() > 0) {
+                        for (int i = 0; i < clip.getItemCount(); i++) raw.add(clip.getItemAt(i).getUri());
+                    } else if (data.getData() != null) {
+                        raw.add(data.getData());
+                    }
+                    if (webView != null && FileChooserPolicy.isTrustedLocalUrl(webView.getUrl(), runtime.getPort())) {
                         List<Uri> good = new ArrayList<Uri>();
                         ContentResolver cr = getContentResolver();
                         for (Uri uri : raw) {
-                            if (uri == null) continue;
+                            if (!chooserMultiple && !good.isEmpty()) break;
+                            if (uri == null || !FileChooserPolicy.allowAttachment(uri.getScheme()) || good.contains(uri)) continue;
+                            if (!chooserImagesOnly) {
+                                good.add(uri);
+                                continue;
+                            }
                             String mime = null;
                             String name = null;
                             long size = -1;

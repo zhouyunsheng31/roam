@@ -1,8 +1,8 @@
 package app.roam.pocket;
 
 /**
- * Pure policy for the trusted-local WebView file chooser (local image
- * wallpaper selection). No Android imports so host tests can cover it.
+ * Pure policy for the trusted-local WebView file chooser (wallpapers and
+ * the original Roam composer attachments). No Android imports so host tests can cover it.
  */
 public final class FileChooserPolicy {
     public static final long MAX_PICKED_BYTES = 25L * 1024L * 1024L;
@@ -49,7 +49,7 @@ public final class FileChooserPolicy {
         return false;
     }
 
-    /** Only explicit image-only file inputs are opened (local wallpaper selection). */
+    /** Wallpaper requests keep the stricter image policy, unlike the attachment picker. */
     public static boolean isImageOnlyRequest(String[] acceptTypes) {
         if (acceptTypes == null || acceptTypes.length == 0) return false;
         boolean saw = false;
@@ -68,7 +68,7 @@ public final class FileChooserPolicy {
 
     /** MIME type handed to the system picker for an image-only request. */
     public static String pickerMimeType(String[] acceptTypes) {
-        if (acceptTypes == null) return "image/*";
+        if (!isImageOnlyRequest(acceptTypes)) return "*/*";
         String common = null;
         for (String raw : acceptTypes) {
             if (raw == null) continue;
@@ -90,7 +90,12 @@ public final class FileChooserPolicy {
         if (captureEnabled) return false;
         // FileChooserParams.MODE_OPEN = 0, MODE_OPEN_MULTIPLE = 1, MODE_SAVE = 2.
         if (mode != 0 && mode != 1) return false;
-        return isImageOnlyRequest(acceptTypes);
+        return true;
+    }
+
+    /** General attachments are chosen by the user, not subject to wallpaper MIME/size rules. */
+    public static boolean allowAttachment(String scheme) {
+        return "content".equalsIgnoreCase(scheme);
     }
 
     public static boolean allowPickedUri(String scheme, String mimeType, long sizeBytes) {

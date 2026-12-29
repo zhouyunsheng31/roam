@@ -936,6 +936,17 @@ public final class RunHostTests {
                 && !FileChooserPolicy.allowChooser("http://evil.example:8799/", 8799,
                         new String[]{"image/*"}, false, 0),
                 "file chooser refuses capture/save/untrusted");
+        String local = "http://127.0.0.1:8799/?app=pi.coding.app";
+        for (String[] accept : new String[][]{null, {}, {""}, {"*/*"}, {"image/*", "application/pdf"}}) {
+            check(FileChooserPolicy.allowChooser(local, 8799, accept, false, 1)
+                    && "*/*".equals(FileChooserPolicy.pickerMimeType(accept)), "original Composer.Attach multiple");
+        }
+        check(FileChooserPolicy.allowAttachment("content") && !FileChooserPolicy.allowAttachment("file")
+                && !FileChooserPolicy.allowAttachment("https") && !FileChooserPolicy.allowAttachment(null),
+                "Android user-selected content only");
+        check(!FileChooserPolicy.allowChooser("https://example.org", 8799, null, false, 1)
+                && !FileChooserPolicy.allowChooser(local, 8799, null, true, 1)
+                && !FileChooserPolicy.allowChooser(local, 8799, null, false, 2), "no remote, capture, save");
         check(FileChooserPolicy.allowPickedUri("content", "image/jpeg", 1024)
                 && FileChooserPolicy.allowPickedUri("content", "image/*", -1)
                 && FileChooserPolicy.allowPickedUri("content", null, -1, "wallpaper.JPG")

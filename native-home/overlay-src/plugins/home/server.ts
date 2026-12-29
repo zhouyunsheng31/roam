@@ -6,8 +6,11 @@ import {
 	type Ctx,
 	defineFacet,
 	eq,
+	evolveTable,
 	type FacetHost,
 	json,
+	int,
+	opt,
 	method,
 	obj,
 	type PiRoamPrincipal,
@@ -20,6 +23,12 @@ import { contribute } from "@earendil-works/pi-roam/v1";
 import { OneThing, Things, thingServer } from "@earendil-works/pi-roam/v1/server";
 import {
 	DEFAULT_THEME_COLOR,
+	Avatar,
+	LauncherPages,
+	ObservedApps,
+	Theme,
+	ThemeColor,
+	Wallpaper,
 	HomeObserve,
 	HomeState,
 	HomeStateId,
@@ -33,16 +42,32 @@ import { homePlugin } from "./plugin.ts";
 
 export { applyObserve, applyUpdate, normalizeApps, normalizePages, normalizeWallpaper } from "./normalize.ts";
 
-/** One row per desktop state thing: its whole state, versioned (a JSON column, schema-checked). */
-const Rows = homePlugin.table("state", {
+// Two incompatible version-1 histories shipped. Freeze both: never use the live HomeState
+// as a historical schema. The server reads the existing catalog without changing it; Chord
+// still checks the chosen history against the recorded table and migrates it to version 2.
+const v1Fields = {
+	version: int({ min: 1 }), theme: Theme, avatar: Avatar, wallpaper: Wallpaper,
+	pages: LauncherPages, apps: ObservedApps,
+};
+const oldColorBuild = Reflect.get(globalThis, Symbol.for("roam.home.v1.color")) === true;
+const storedV1 = oldColorBuild ? obj({ ...v1Fields, themeColor: opt(ThemeColor) }) : obj(v1Fields);
+const RowsV1 = homePlugin.table("state", {
 	version: 1,
-	columns: {
-		desktop: HomeStateId,
-		state: json(HomeState, { version: 1 }),
-	},
+	columns: { desktop: HomeStateId, state: json(storedV1, { version: 1 }) },
 	key: ["desktop"],
 });
 
+const Rows = evolveTable(RowsV1, (table) => table.json("state", json(HomeState, {
+	version: 2,
+	migrate(old, from) {
+		if (from !== 1 || old === null || typeof old !== "object" || Array.isArray(old)) {
+			throw new Error(`Unsupported HomeState version ${from}`);
+		}
+		// Preserve the user revision (optimistic concurrency), layout and custom color. Chord
+		// validates the result. Persist migrated cells once, not every time the desk is read.
+		return { themeColor: DEFAULT_THEME_COLOR, ...old } as HomeState;
+	},
+})).rows(({ state }) => ({ state })));
 
 /** The desktop state's values, and its writes. Server code of this plugin only: it checks no caller. */
 export const HomeStore = homePlugin.local("state-store", {
